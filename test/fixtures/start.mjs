@@ -16,10 +16,20 @@ if (existsSync(schema)) {
 if (config.auth?.payload === 'fixture') {
   config.auth.payload = (await import('./auth-payload.mjs')).default;
 }
+if (config.formats === 'fixture') {
+  delete config.formats;
+  Object.assign(config, (await import('./formats.mjs')).default);
+}
 const chassis = new Chassis({
   app: express(),
   rootDir: process.env.CHASSIS_ROOT,
   ...config,
 });
 await chassis.ready;
+const routes = path.join(process.env.CHASSIS_ROOT, 'routes.mjs');
+if (existsSync(routes)) {
+  const routeModule = await import(pathToFileURL(routes).href);
+  routeModule.default(chassis);
+  await routeModule.addFormatRoutes(chassis);
+}
 process.send({port: chassis.server.address().port});

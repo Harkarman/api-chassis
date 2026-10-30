@@ -1,115 +1,72 @@
 # api-chassis
 
-Convention-based Express 5 API framework for Node.js. Drop a folder into `services/` and you get a full REST resource: routes, validation, hooks, error handling and a consistent response shape.
+Convention-based API framework for Node.js, for Express 5 servers and AWS Lambda behind API Gateway. Describe a resource once (a service class, its Drizzle table, a validator and hooks) and get REST routes with validation, auth, error handling and a consistent response shape.
 
 ```text
 services/
   widgets/
-    service.ts     → GET/POST /widgets, GET/PUT/PATCH/DELETE /widgets/:id
+    service.ts     → find/get/create/update/patch/remove
     model.ts       → Drizzle table
     validator.ts   → per-method request validation (optional)
     hooks.ts       → before/after hooks (optional)
+    index.ts       → defineService({...}) bundle (needed on Lambda)
 ```
+
+On Express the chassis finds these folders on disk and mounts each one at `/<folder-name>`. On Lambda you import a folder's bundle and export a handler for it, one function per route or per resource, as you'd configure them in `serverless.yml`. The service, model, validator and hooks files are the same either way.
 
 ## Features
 
-- **File-system service registration.** Each folder in `services/` becomes a CRUD router, mounted at `/<folder-name>`.
+- **Two runtimes, one service layer.** The same auth, hooks, validation, error mapping and response shape on Express and on Lambda (REST API and HTTP API events).
 - **PostgreSQL through [Drizzle](https://orm.drizzle.team).** Generic CRUD with query-string filters out of the box. Override any method to use Drizzle's query builder or raw SQL.
 - **Validation.** Plug in Joi (or any schema with `validateAsync`) per method. Invalid requests are rejected with `400`.
 - **Hooks.** `before` and `after` hooks per method or for `all` methods, with ready-made `disallow`, `externalDisallow` and `loggedIn` hooks.
+- **Routes for everything else.** Endpoints that aren't CRUD on a table get the same pipeline through `route()`.
+- **Auth.** Verify tokens with your auth service, or trust the API Gateway authorizer (Cognito, JWT or Lambda). Either way an optional schema checks the claims before they become `req.user`.
 - **Typed HTTP errors.** Throw `BadRequest`, `Unauthorized`, `NotFound`, etc., and the right status and message are sent.
-- **Micro-service clients.** Declare other services in `micro-services/` and get axios-backed `find/get/create/update/patch/remove` clients.
-- **Batteries included.** Redis cache, BullMQ queues, Socket.IO (with an optional Redis adapter), Sentry, structured winston logging, `/healthz` and a JSON 404.
-- **CommonJS and ESM.** Ships both builds plus TypeScript declarations. Your service files can be CJS, ESM or TypeScript (with a loader such as `tsx`).
+- **Micro-service clients.** Describe other services and get axios-backed `find/get/create/update/patch/remove` clients.
+- **Batteries included.** Redis cache, Sentry and structured winston logging everywhere. BullMQ queues and Socket.IO on Express.
+- **CommonJS and ESM.** Ships both builds plus TypeScript declarations. Importing the package doesn't load Express, Socket.IO or BullMQ until you use them, so Lambda functions don't pay for them at cold start.
 
 ## Requirements
 
-- Node.js **26** or newer (the current LTS)
-- Express **5**
+- Node.js **24** or newer (Lambda's `nodejs24.x` runtime works)
+- Express **5**, for the Express runtime only
 - `drizzle-orm` (0.45+ or 1.x) and a Postgres driver such as `pg`, for services backed by a table. They're optional peer dependencies: services that don't use a database don't need them.
 - Redis, if you use caching, queues or the Socket.IO Redis adapter
 
-## Install
+## Getting started
 
-```sh
-npm install api-chassis express drizzle-orm pg
-```
+| Runtime                                    | Install                                          |
+| ------------------------------------------ | ------------------------------------------------ |
+| [Express server](docs/express.md)          | `npm install api-chassis express drizzle-orm pg` |
+| [AWS Lambda + API Gateway](docs/lambda.md) | `npm install api-chassis drizzle-orm pg`         |
 
-## Quick start
-
-**`app.ts`**
-
-```ts
-import express from 'express';
-import {drizzle} from 'drizzle-orm/node-postgres';
-import {Pool} from 'pg';
-import {Chassis} from 'api-chassis';
-
-const db = drizzle({
-  client: new Pool({connectionString: process.env.DATABASE_URL}),
-});
-
-new Chassis({
-  app: express(),
-  rootDir: import.meta.dirname, // folder containing services/ and micro-services/
-  database: {instance: db},
-});
-```
-
-Create the database with the object form, `drizzle({client})`. Passing the pool directly, `drizzle(pool)`, works in drizzle-orm 0.45, but 1.0 ignores the pool and connects to the default address instead.
-
-**`services/widgets/model.ts`**
-
-```ts
-import {integer, pgTable, serial, text} from 'drizzle-orm/pg-core';
-
-export default pgTable('widgets', {
-  id: serial('id').primaryKey(),
-  name: text('name').notNull(),
-  price: integer('price'),
-  ownerId: integer('owner_id'),
-});
-```
-
-**`services/widgets/service.ts`**
-
-```ts
-import {ChassisService} from 'api-chassis';
-import type widgets from './model';
-
-export type Widget = typeof widgets.$inferSelect;
-
-export default class Widgets extends ChassisService<Widget> {}
-```
-
-api-chassis doesn't create or migrate tables; use [drizzle-kit](https://orm.drizzle.team/docs/kit-overview) or your own migrations. Start the app. The server listens on `PORT` (default `3000`):
-
-```sh
-curl -X POST localhost:3000/widgets -H 'content-type: application/json' -d '{"name":"bolt","price":10}'
-# {"message":"ok","data":{"id":1,"name":"bolt","price":10,"ownerId":null}}
-
-curl 'localhost:3000/widgets?price[$gt]=5'
-# {"message":"ok","data":[{"id":1,"name":"bolt","price":10,"ownerId":null}]}
-```
+Each guide has a quick start, how requests are routed, auth setup, what's specific to that runtime and a configuration reference. The rest of this page applies to both.
 
 ## Usage
 
-### Routes
+### Service bundles
 
-Each service folder is mounted at `/<folder-name>`:
+A folder's parts can be gathered into a bundle with `defineService`. Default-export it from the folder's `index`:
 
-| Method   | Path   | Service method                            |
-| -------- | ------ | ----------------------------------------- |
-| `GET`    | `/`    | `find(query, user, req, res)`             |
-| `GET`    | `/:id` | `get(id, query, user, req, res)`          |
-| `POST`   | `/`    | `create(body, query, user, req, res)`     |
-| `PUT`    | `/:id` | `update(id, body, query, user, req, res)` |
-| `PATCH`  | `/:id` | `patch(id, body, query, user, req, res)`  |
-| `DELETE` | `/:id` | `remove(id, query, user, req, res)`       |
+```ts
+// services/widgets/index.ts
+import {defineService} from 'api-chassis';
+import Widgets from './service';
+import model from './model';
+import WidgetValidator from './validator';
+import WidgetHooks from './hooks';
 
-A service is either a folder (`services/<name>/service.*` or `services/<name>/index.*`, alongside its optional `model`, `validator` and `hooks` files) or a single file such as `services/<name>.js`, which is mounted at `/<name>`. Query strings use extended parsing, so `?price[$gt]=5` arrives as `{ price: { $gt: '5' } }`.
+export default defineService({
+  name: 'widgets', // the key for Services.get() on Lambda
+  service: Widgets,
+  model,
+  validator: WidgetValidator,
+  hooks: WidgetHooks,
+});
+```
 
-Responses are wrapped as `{ "message": "ok", "data": ... }`. Pass `response: { flat: true }` to send `data` on its own. If a service method returns `null` or `undefined`, the response is `400` (`No record found for <id>` when there is an id).
+Lambda handlers import bundles, because a bundler can't follow files found on disk at runtime. The Express chassis loads a bundle from a folder's `index` too, and takes anything the bundle leaves out from the folder's `model`, `validator` and `hooks` files. On Express, the folder name is used for the URL and for `Services.get()`.
 
 ### Custom service logic
 
@@ -134,11 +91,11 @@ export default class Widgets extends ChassisService<Widget> {
 }
 ```
 
-Leave a method out of a service class that doesn't extend `ChassisService`, and its route returns `404`. Set `auth = false` on a service to skip the auth check (see [Authentication](#authentication)).
+A service doesn't have to extend `ChassisService` or use a table. Leave a method out of such a class, and its route returns `404`. Set `auth = false` on a service to skip the auth check (see [Authentication](#authentication)).
 
 ### Database (Drizzle)
 
-Each `model` file default-exports the service's Drizzle table, and `database.instance` is your Drizzle database (see [Quick start](#quick-start)).
+Each `model` file default-exports the service's Drizzle table, and `database.instance` is your Drizzle database, or an async function that returns it (see the [Express](docs/express.md#quick-start) and [Lambda](docs/lambda.md#database) guides).
 
 ```ts
 // services/orders/model.ts
@@ -244,7 +201,7 @@ Built-in hooks:
 - `externalDisallow`: `404` unless the request carries the internal token (see [Security notes](#security-notes)).
 - `loggedIn`: `401` unless `req.user` is set.
 
-To find the Express request inside your own hook, use `findRequest(args)`. Its position in the arguments depends on the method and the hook type.
+To find the request inside your own hook, use `findRequest(args)`. Its position in the arguments depends on the method and the hook type. On Express it's Express's `req`. On Lambda it's a request object with the same `method`, `headers`, `params`, `query`, `body`, `originalUrl` and `user` fields, plus the raw `event` (see [the Lambda guide](docs/lambda.md#the-request-and-response)).
 
 ### Errors
 
@@ -260,7 +217,83 @@ Constructing one of these error classes **throws immediately**. `new NotFound('.
 | `NotFound`        | 404    |
 | `InternalServer`  | 500    |
 
-If you throw any other object with a numeric `status`, that status and its `message` are used. Any other `Error`, or an object with no valid status, becomes `500 Something went wrong`. Unexpected errors are logged and sent to Sentry. When an error is logged, the request body is included, minus `token`, `error` and `password`. Set `ignoreErrorBodyKeys` on a service to change that list.
+If you throw any other object with a numeric `status`, that status and its `message` are used. Any other `Error`, or an object with no valid status, becomes `500 Something went wrong`. Unexpected errors are logged and sent to Sentry. To change statuses, messages, bodies or reporting, see [Response and error formats](#response-and-error-formats). When an error is logged, the request body is included, minus `token`, `error` and `password`. Set `ignoreErrorBodyKeys` on a service to change that list.
+
+### Response and error formats
+
+By default, successful responses are `{ "message": "ok", "data": ... }` and errors are `{ "message": ... }`, with the statuses described above. A project with its own response contract, or its own error classes, can change both through `response.format` and `errors`. These go in the project's config, the same on Express and Lambda:
+
+```ts
+import {createLambdaChassis, type IErrors, type IResponse} from 'api-chassis';
+
+declare class AppError extends Error {
+  statusCode: number;
+  suppressAlert: boolean;
+  errPayload?: object;
+}
+declare class ExpectedError extends AppError {}
+
+const response: IResponse = {
+  format: ({data, status}) => ({status, message: 'success', payload: data}),
+};
+
+const errors: IErrors = {
+  // Return the fields to change, or nothing to keep the chassis's decision.
+  classify(error) {
+    if (error instanceof AppError) {
+      return {
+        status: error.statusCode,
+        report: !error.suppressAlert,
+        message:
+          error instanceof ExpectedError
+            ? error.message
+            : 'Something went wrong',
+      };
+    }
+  },
+  format: ({status, message, error}) => ({
+    status,
+    errorMsg: message,
+    payload: error instanceof ExpectedError ? (error.errPayload ?? {}) : {},
+  }),
+};
+
+export const chassis = createLambdaChassis({response, errors});
+```
+
+- **`response.format({data, status, req, res})`** builds every successful body. `status` is the status about to be sent, including one the service set with `res.status()`. When it's set, `flat` is ignored. If it throws, the request is answered as an error.
+- **`errors.classify(error, defaults)`** gets the chassis's own decision, `{status, message, report}`, and returns the fields to change. `message` is what the client sees, and `report` decides whether the error is reported.
+- **`errors.format({status, message, report, error, req})`** builds every error body.
+- **`errors.report(info)`** replaces `Sentry.captureException` for errors with `report: true`.
+
+Every error goes through these hooks, including the ones the chassis raises itself: a failed validation, a `401` from auth, a method the service doesn't have, a `null` result, a malformed JSON body on Lambda, start-up failures on Lambda and Express's catch-all `404`. Each hook is optional. A hook that throws is logged and the default is used instead, so a bug in a formatter can't stop errors from being answered.
+
+### Routes
+
+Endpoints that aren't CRUD on a table, such as a search that calls another API, can be written as routes. A route goes through the same auth, hooks, validation and error handling as a service method:
+
+```ts
+import Joi from 'joi';
+import {loggedIn, type RouteDefinition} from 'api-chassis';
+
+declare function searchSkills(text: string): Promise<string[]>;
+
+export const getSkills: RouteDefinition = {
+  validate: {
+    query: Joi.object({searchText: Joi.string().required()}),
+  },
+  before: [loggedIn],
+  handler: async ({query, user}) => searchSkills(query.searchText),
+};
+```
+
+Mount it with `chassis.route('get', '/skills', getSkills)` on [Express](docs/express.md#routes), or export `chassis.route(getSkills)` as a [Lambda handler](docs/lambda.md#routes).
+
+- `validate` takes schemas for `params`, `query` and `body`. They run after the before hooks, and the handler receives the validated values.
+- `handler` receives `{params, query, body, user, req, res}`. Its return value is sent as `data`, or `null` when it returns nothing.
+- `before` hooks are called with `(ctx, req, res, previousHookResult)` and `after` hooks with `(ctx, req, res, result, previousHookResult)`. An after hook's return value replaces the result.
+- `auth: false` skips the auth check, like `auth = false` on a service.
+- `ignoreErrorBodyKeys` works as on services.
 
 ### Accessing services and micro-services
 
@@ -283,7 +316,7 @@ declare module 'api-chassis' {
 
 ### Micro-service clients
 
-Each file in `micro-services/` default-exports a class that describes a remote api-chassis-style service:
+A micro-service definition is a class that describes a remote api-chassis-style service. On Express, each file in `micro-services/` default-exports one. On Lambda, pass the classes in the `microServices` option.
 
 ```ts
 // micro-services/billing.ts
@@ -307,117 +340,53 @@ When `INTERNAL_TOKEN` is set, requests send it in the `internaltoken` header, al
 
 ### Authentication
 
+There are two ways to authenticate, chosen with `auth.mode`:
+
+- **`'verify'`** (the default): every request needs an `Authorization` header, which is forwarded to `POST <baseURL>/verify` on your auth service. Any non-2xx response rejects the request (a `401` from the auth service stays a `401`). The token's decoded payload then becomes the user. This works on Express and on Lambda.
+- **`'authorizer'`**: trusts the API Gateway authorizer, which has already checked the token, and reads the user from its claims. Lambda only. See [the Lambda guide](docs/lambda.md#authentication) for which claims are read.
+
 ```ts
 import Joi from 'joi';
+import type {IAuth} from 'api-chassis';
 
-new Chassis({
-  app,
-  auth: {
-    required: true,
-    baseURL: process.env.AUTH_URL!,
-    // Optional: the claims a token's payload must carry.
-    payload: Joi.object({
-      sub: Joi.string().required(),
-      tenant: Joi.string().required(),
-    }).unknown(true),
-  },
-});
+const verify: IAuth = {
+  required: true,
+  baseURL: process.env.AUTH_URL!,
+  // Optional: the claims a token's payload must carry.
+  payload: Joi.object({
+    sub: Joi.string().required(),
+    tenant: Joi.string().required(),
+  }).unknown(true),
+};
+
+const authorizer: IAuth = {mode: 'authorizer', required: true};
 ```
 
-When `required` is set, every request needs an `Authorization` header. It's forwarded to `POST <baseURL>/verify` on your auth service, and any non-2xx response rejects the request (a `401` from the auth service stays a `401`).
+Either way, the claims are checked against `payload`, which can be any schema with a Joi-style `validateAsync`. Claims that don't match get a `401`. The validated value, with the schema's defaults and renames applied, is merged into `req.user`. Without `payload`, the whole payload becomes `req.user`.
 
-Once the token is verified, its decoded payload is checked against `payload`, which can be any schema with a Joi-style `validateAsync`. A payload that doesn't match gets a `401`. The validated value, with the schema's defaults and renames applied, is merged into `req.user`. Without `payload`, any token the auth service accepts is allowed, and its whole payload becomes `req.user`.
+Services with `auth = false` and routes with `auth: false` skip the check, and so do requests carrying the correct internal token.
 
-Services with `auth = false` skip the check, and so do requests carrying the correct internal token.
+### Cache and logging
 
-### Cache, queues and sockets
-
-```ts
-new Chassis({
-  app,
-  caching: {redisUrl: process.env.REDIS_URL!, keyPrefix: 'widgets:'},
-  socket: {
-    enable: true,
-    socketCorsOrigin: '*',
-    redis: {url: process.env.REDIS_URL},
-  },
-  sentry: {dsn: process.env.SENTRY_DSN!},
-});
-```
+Pass `caching: {redisUrl, keyPrefix}` to either runtime to enable `Cache`:
 
 ```ts
-import {Cache, Queue, Socket} from 'api-chassis';
+import {Cache} from 'api-chassis';
 
 await Cache.set('key', {any: 'json'}, 600); // TTL in seconds (default 600)
 await Cache.get('key');
 await Cache.delete('key');
-
-const emails = new Queue<{to: string}>('emails', process.env.REDIS_URL!);
-await emails.add({to: 'a@example.com'});
-emails.consume(async job => {
-  /* job.data.to ... */
-}); // starts a BullMQ Worker and returns it
-
-Socket.emit('widget:created', widget);
-Socket.client(socket => socket.on('ping', () => socket.emit('pong')));
 ```
 
-Queues are built on [BullMQ](https://docs.bullmq.io). The producer and its workers share one Redis connection, which `Queue` creates for you. Call `await emails.close()` on shutdown to close the workers, the queue and that connection.
+`Logger.info/warn/error/debug` write structured JSON through winston. Set `NODE_ENV=local` or call `Logger.enableLogger()` to print to the console instead. Each runtime also logs one line per request (see its guide).
 
-- `add(data, opts?, jobName?)`: defaults to `removeOnComplete`, `removeOnFail` and `attempts: 1`. The job name defaults to the queue name.
-- `consume(processor, opts?)`: workers are rate-limited to 30 jobs per 50 seconds by default. To change the limit, pass `limiter` in the `Queue` options, or in `consume`'s BullMQ `WorkerOptions` (`concurrency`, `limiter`, and so on).
-- `emails.queue`: the underlying BullMQ `Queue`.
-
-Queue names get an `_<ENVIRONMENT>` suffix (default `dev`). There's no suffix when `ENVIRONMENT` contains `prod`, unless it also contains `pre`. BullMQ doesn't allow `:` in queue names.
-
-### Logging and lifecycle
-
-`Logger.info/warn/error/debug` write structured JSON through winston. Set `NODE_ENV=local` or call `Logger.enableLogger()` to print to the console instead. HTTP requests are logged through express-winston, and you can customise this with `logger.express`. The `authorization`, `proxy-authorization`, `cookie` and `internaltoken` headers are left out of these logs.
-
-```ts
-import {ChassisEvents, EVENTS} from 'api-chassis';
-
-ChassisEvents.on(EVENTS.SERVICES_REGISTERED, () => {
-  /* routes are mounted */
-});
-ChassisEvents.on(EVENTS.SERVER_STARTED, port => {
-  /* listening; port is the actual number, even with PORT=0 */
-});
-
-const chassis = new Chassis({app});
-await chassis.ready; // services registered and server listening
-```
-
-Startup fails if a service, model, validator, hooks or micro-service file can't be loaded, for example because of a syntax error or a package it imports that's missing. The error is logged as `api-chassis failed to start`, and `chassis.ready` rejects. A file that simply doesn't exist is fine, because `model`, `validator` and `hooks` are optional.
-
-`GET /healthz` returns `{ "message": "ok", "status": 200 }`. Unknown routes return `404 { "message": "Not found" }`.
-
-### Configuration reference
-
-| Option           | Description                                                                                 |
-| ---------------- | ------------------------------------------------------------------------------------------- |
-| `app`            | Your Express 5 application (required).                                                      |
-| `rootDir`        | Folder containing `services/` and `micro-services/`. Defaults to the entry script's folder. |
-| `database`       | `{ instance }`: your Drizzle database. Services backed by a table need it.                  |
-| `auth`           | `{ required, baseURL, payload? }`. See [Authentication](#authentication).                   |
-| `response`       | `{ flat: true }` sends data without the `{ message, data }` envelope.                       |
-| `express`        | `{ limit }`: JSON body size limit (default `50mb`).                                         |
-| `caching`        | `{ redisUrl, keyPrefix, redisOptions? }` enables `Cache`.                                   |
-| `socket`         | `{ enable, socketCorsOrigin, redis? }` enables Socket.IO.                                   |
-| `sentry`         | `{ dsn, options? }` initialises Sentry.                                                     |
-| `logger.express` | Options passed to express-winston.                                                          |
-
-| Environment variable | Used for                                                       |
-| -------------------- | -------------------------------------------------------------- |
-| `PORT`               | HTTP port (default `3000`).                                    |
-| `INTERNAL_TOKEN`     | Shared secret for service-to-service calls. Unset disables it. |
-| `ENVIRONMENT`        | Queue name suffix.                                             |
-| `NODE_ENV=local`     | Console logging.                                               |
+Pass `sentry: {dsn, options?}` to initialise Sentry. Unexpected errors are sent to it. On Lambda, queued events are flushed before the handler returns.
 
 ## Security notes
 
-- **`INTERNAL_TOKEN` is a bypass key.** Any request whose `internaltoken` header matches it skips authentication and `externalDisallow`, so use a long random value and keep it secret. When it isn't set, there's no bypass at all, and api-chassis logs a warning at startup if `auth.required` is on.
+- **`INTERNAL_TOKEN` is a bypass key.** Any request whose `internaltoken` header matches it skips authentication and `externalDisallow`, so use a long random value and keep it secret. When it isn't set, there's no bypass at all, and the Express chassis logs a warning at startup if `auth.required` is on.
 - api-chassis reads the JWT payload to fill `req.user` and to check it against `auth.payload`, but it never checks the token's signature itself. It only does this after your auth service's `/verify` endpoint has accepted the token, so that endpoint must do the real verification.
+- **`mode: 'authorizer'` trusts the event's `requestContext.authorizer`.** API Gateway sets it after the authorizer has checked the token, but anyone allowed to invoke the function directly (`lambda:InvokeFunction`) can write their own. Only let API Gateway invoke these functions.
 
 ## Development
 
@@ -427,7 +396,7 @@ REDIS_URL=redis://localhost:6379 npm test  # also runs the BullMQ tests
 DATABASE_URL=postgres://... npm test       # also runs the Postgres tests against a real server
 ```
 
-Without `DATABASE_URL`, the Postgres tests run against an in-memory Postgres ([PGlite](https://pglite.dev)). The integration tests start the apps in `test/fixtures` as separate Node processes, against both the CommonJS and ESM builds. On every push and pull request, CI runs formatting, type-checking, lint and the full test suite, with Redis and Postgres services. It runs everything twice: once on the locked drizzle-orm version and once on the upcoming 1.0.
+Without `DATABASE_URL`, the Postgres tests run against an in-memory Postgres ([PGlite](https://pglite.dev)). The integration tests start the Express apps in `test/fixtures` as separate Node processes and call the Lambda handlers with API Gateway events, against both the CommonJS and ESM builds. On every push and pull request, CI runs formatting, type-checking, lint and the full test suite, with Redis and Postgres services. It runs everything on Node 24 and 26, each with the locked drizzle-orm version and with the upcoming 1.0.
 
 ## Releasing
 

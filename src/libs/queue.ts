@@ -1,14 +1,18 @@
-import {
+import type {
   Queue as BullQueue,
   Worker,
-  type Job,
-  type JobsOptions,
-  type QueueOptions as BullQueueOptions,
-  type RateLimiterOptions,
-  type WorkerOptions,
+  Job,
+  JobsOptions,
+  QueueOptions as BullQueueOptions,
+  RateLimiterOptions,
+  WorkerOptions,
 } from 'bullmq';
-import {Redis} from 'ioredis';
+import type {Redis} from 'ioredis';
 import {Logger} from '../logger';
+import {lazy} from './dependency';
+
+const bullmq = lazy<typeof import('bullmq')>('bullmq');
+const ioredis = lazy<typeof import('ioredis')>('ioredis');
 
 export interface QueueOptions extends Omit<BullQueueOptions, 'connection'> {
   /** Default rate limit for workers started with `consume`. */
@@ -33,11 +37,16 @@ export class Queue<T = any> {
     }
     // BullMQ can't load ioredis itself under native ESM, and workers need
     // maxRetriesPerRequest: null on their blocking connection.
-    this.connection = new Redis(redisUrl, {maxRetriesPerRequest: null});
-    this.queue = new BullQueue<T, any, string, T, any, string>(queueName, {
-      ...queueOpts,
-      connection: this.connection,
+    this.connection = new (ioredis().Redis)(redisUrl, {
+      maxRetriesPerRequest: null,
     });
+    this.queue = new (bullmq().Queue)<T, any, string, T, any, string>(
+      queueName,
+      {
+        ...queueOpts,
+        connection: this.connection,
+      }
+    );
     this.queueName = queueName;
     this.limiter = limiter;
   }
@@ -58,7 +67,7 @@ export class Queue<T = any> {
     opts: ConsumeOptions = {}
   ): Worker<T, R> {
     const queueName = this.queueName;
-    const worker = new Worker<T, R>(queueName, processor, {
+    const worker = new (bullmq().Worker)<T, R>(queueName, processor, {
       limiter: this.limiter,
       ...opts,
       connection: this.connection,

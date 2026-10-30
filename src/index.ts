@@ -4,6 +4,17 @@ export * from './hooks';
 export * from './libs';
 export * from './logger';
 export * from './app';
+export * from './config';
+export {
+  getAuthorizerClaims,
+  type RouteContext,
+  type RouteDefinition,
+  type Schema,
+  type ServiceMethod,
+} from './core/pipeline';
+export {defineService, type ServiceBundle} from './core/service-entry';
+export * from './lambda';
+export {initSentry, flushSentry, type ISentry} from './libs/sentry';
 
 export interface ServiceTypes {
   [service: string]: any;
