@@ -107,11 +107,95 @@ describe.each<Format>(['cjs', 'esm'])('%s build', format => {
     expect((await app.request('GET', '/flat.cjs')).status).toBe(404);
   });
 
+  it('loads a defineService() bundle from a folder index', async () => {
+    const res = await app.request('GET', '/gadgets?a=1');
+    expect(res.json.data).toEqual([
+      {query: {a: '1', validated: true}, hooked: true},
+    ]);
+  });
+
+  it('serves routes added after start-up', async () => {
+    const bad = await app.request('GET', '/skills');
+    expect(bad.status).toBe(400);
+    expect(bad.json.message).toMatch(/searchText/);
+    expect((await app.request('GET', '/skills?searchText=js')).json).toEqual({
+      message: 'ok',
+      data: {skills: ['js']},
+    });
+    // loggedIn as a before hook
+    expect((await app.request('POST', '/me/x', {body: {}})).status).toBe(401);
+    // a status set on res is kept
+    const created = await app.request('POST', '/created', {body: {}});
+    expect(created).toEqual({
+      status: 201,
+      json: {message: 'ok', data: {created: true}},
+    });
+  });
+
   it('serves /healthz and a JSON 404', async () => {
     expect((await app.request('GET', '/healthz')).json.message).toBe('ok');
     expect(await app.request('GET', '/nope')).toEqual({
       status: 404,
       json: {message: 'Not found'},
+    });
+  });
+});
+
+describe.each<Format>(['cjs', 'esm'])('configured formats (%s)', format => {
+  let app: RunningApp;
+  beforeAll(async () => {
+    app = await startApp({
+      fixture: 'app',
+      format,
+      config: {formats: 'fixture'},
+    });
+  });
+  afterAll(() => app?.stop());
+
+  it('formats successful responses', async () => {
+    const created = await app.request('POST', '/widgets', {body: {name: 'x'}});
+    expect(created.status).toBe(200);
+    expect(created.json).toMatchObject({
+      status: 200,
+      message: 'success',
+      payload: {name: 'x'},
+    });
+    // A status the handler set on res reaches the formatter.
+    expect(await app.request('POST', '/created', {body: {}})).toEqual({
+      status: 201,
+      json: {status: 201, message: 'success', payload: {created: true}},
+    });
+  });
+
+  it("classifies the project's own errors", async () => {
+    expect(await app.request('GET', '/expected-error')).toEqual({
+      status: 409,
+      json: {status: 409, errorMsg: 'Job is closed', payload: {jobId: 'j1'}},
+    });
+    // Not an ExpectedError: the message stays hidden.
+    expect(await app.request('GET', '/app-error')).toEqual({
+      status: 502,
+      json: {status: 502, errorMsg: 'Something went wrong', payload: {}},
+    });
+  });
+
+  it('formats errors the chassis classifies itself', async () => {
+    const empty = {payload: {}};
+    expect(await app.request('GET', '/boom/1')).toEqual({
+      status: 500,
+      json: {status: 500, errorMsg: 'Something went wrong', ...empty},
+    });
+    expect(await app.request('GET', '/widgets/999')).toEqual({
+      status: 400,
+      json: {status: 400, errorMsg: 'No record found for 999', ...empty},
+    });
+    expect(await app.request('DELETE', '/boom/1')).toEqual({
+      status: 404,
+      json: {status: 404, errorMsg: 'Not Found', ...empty},
+    });
+    expect(await app.request('GET', '/nope')).toEqual({
+      status: 404,
+      json: {status: 404, errorMsg: 'Not found', ...empty},
     });
   });
 });
@@ -238,6 +322,14 @@ describe('authentication', () => {
       });
       expect(res.status).toBe(200);
       expect(res.json.data[0].user).toEqual({sub: 'u1', businessId: 'b1'});
+    });
+
+    it('authenticates routes and passes path parameters', async () => {
+      const res = await app.request('POST', '/me/thing-1', {
+        headers: {authorization: `Bearer ${good}`},
+        body: {a: 1},
+      });
+      expect(res.json.data).toEqual({params: {thing: 'thing-1'}, body: {a: 1}});
     });
 
     it('calls /verify without a request body', () => {

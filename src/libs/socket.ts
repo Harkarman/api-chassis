@@ -1,5 +1,4 @@
-import type {DefaultEventsMap} from 'socket.io';
-import {Server, Socket as SocketIO} from 'socket.io';
+import type {DefaultEventsMap, Server, Socket as SocketIO} from 'socket.io';
 import {Logger} from '..';
 
 export class Socket {

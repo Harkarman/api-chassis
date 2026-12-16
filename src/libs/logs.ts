@@ -1,9 +1,13 @@
 import winston from 'winston';
-import expressWinston, {LoggerOptions} from 'express-winston';
+import type {LoggerOptions} from 'express-winston';
+import {lazy} from './dependency';
+
+const expressWinston =
+  lazy<typeof import('express-winston')>('express-winston');
 
 export class InternalLogs {
   static middleware(loggerOptions?: Partial<LoggerOptions>) {
-    return expressWinston.logger({
+    return expressWinston().logger({
       transports: [new winston.transports.Console()],
       format: winston.format.combine(winston.format.json()),
       meta: true, // optional: control whether you want to log the meta data about the request (default to true)

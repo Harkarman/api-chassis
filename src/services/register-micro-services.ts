@@ -26,16 +26,7 @@ export async function registerMicroServices(rootDir?: string) {
     try {
       const service = new (await loadModule(servicePath)).default();
       if (service) {
-        const {baseURL, name, services: subServicesNames, config} = service;
-        services[name] = services[name] ?? {};
-        subServicesNames?.forEach((service: string) => {
-          services[name][service] = new MicroService({
-            axiosConfig: config,
-            name,
-            service,
-            baseURL,
-          });
-        });
+        addMicroService(services, service);
         services[serviceName] = service;
       }
     } catch (error) {
@@ -44,4 +35,18 @@ export async function registerMicroServices(rootDir?: string) {
     }
   }
   return services;
+}
+
+/** Adds a client for each of a micro-service definition's services. */
+export function addMicroService(services: any, definition: any) {
+  const {baseURL, name, services: subServicesNames, config} = definition;
+  services[name] = services[name] ?? {};
+  subServicesNames?.forEach((service: string) => {
+    services[name][service] = new MicroService({
+      axiosConfig: config,
+      name,
+      service,
+      baseURL,
+    });
+  });
 }

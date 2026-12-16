@@ -15,12 +15,22 @@ async function main() {
   if (config.auth?.payload === 'fixture') {
     config.auth.payload = require('./auth-payload.mjs').default;
   }
+  if (config.formats === 'fixture') {
+    delete config.formats;
+    Object.assign(config, require('./formats.mjs').default);
+  }
   const chassis = new Chassis({
     app: express(),
     rootDir: process.env.CHASSIS_ROOT,
     ...config,
   });
   await chassis.ready;
+  const routes = path.join(process.env.CHASSIS_ROOT, 'routes.mjs');
+  if (existsSync(routes)) {
+    const routeModule = require(routes);
+    routeModule.default(chassis);
+    await routeModule.addFormatRoutes(chassis);
+  }
   process.send({port: chassis.server.address().port});
 }
 

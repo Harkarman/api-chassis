@@ -19,6 +19,8 @@ jobs:
         # `lockfile` is the Drizzle version in package-lock.json. `rc` tracks
         # the upcoming 1.0 so the adapter keeps working on both.
         drizzle: [lockfile, rc]
+        # The floor (Lambda's nodejs24.x) and the latest LTS.
+        node: [24, 26]
     services:
       redis:
         image: redis:7-alpine
@@ -44,7 +46,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
       - if: matrix.drizzle != 'lockfile'

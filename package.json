@@ -1,6 +1,6 @@
 {
   "name": "api-chassis",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "API boilerplate that bundles a lot of stuff: file-system service registration, hooks, validation, micro-service clients, caching, queues and sockets.",
   "license": "MIT",
   "author": "Harkarman Singh",
@@ -34,7 +34,7 @@
     "CHANGELOG.md"
   ],
   "engines": {
-    "node": ">=26"
+    "node": ">=24"
   },
   "scripts": {
     "build": "tsup",
@@ -47,30 +47,36 @@
     "pretest": "npm run build"
   },
   "dependencies": {
-    "@sentry/node": "^11.10.0",
     "@socket.io/redis-adapter": "^8.3.0",
     "axios": "^1.21.0",
     "bullmq": "^6.5.1",
     "express-winston": "^4.2.0",
     "ioredis": "^6.0.0",
+    "qs": "^6.17.1",
     "socket.io": "^4.8.4",
     "winston": "^3.19.0"
   },
   "peerDependencies": {
+    "@sentry/node": "^8.0.0 || ^9.0.0 || ^10.0.0 || ^11.0.0",
     "drizzle-orm": ">=0.45.0 <2.0.0 || >=1.0.0-rc.1 <1.0.0",
     "express": "^5.0.0"
   },
   "peerDependenciesMeta": {
     "drizzle-orm": {
       "optional": true
+    },
+    "express": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.13",
     "@eslint/js": "^10.0.1",
+    "@sentry/node": "^11.10.0",
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.6",
+    "@types/node": "^24.19.2",
     "@types/pg": "^8.23.1",
+    "@types/qs": "^6.15.1",
     "drizzle-orm": "^0.45.4",
     "eslint": "^10.13.0",
     "express": "^5.3.0",

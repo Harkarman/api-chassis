@@ -2,7 +2,31 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is below 1.0.0, minor releases may contain breaking changes.
 
-## Unreleased
+## 0.2.0 - 2026-12-16
+
+### Added
+
+- AWS Lambda support behind API Gateway (REST API and HTTP API events): `createLambdaChassis(config)` with `chassis.http(service, options?)` and `chassis.route(route)` handlers. They run the same auth, hooks, validation, error mapping and response shape as Express. Includes CORS headers and preflight responses, a once-per-container start-up that retries after a failure, Sentry flushing before the handler returns, and a per-request log line. See [docs/lambda.md](docs/lambda.md).
+- `auth.mode: 'authorizer'`, which reads the user from the API Gateway authorizer's claims (Cognito, JWT, Lambda or IAM authorizers) and checks them against `auth.payload`. The existing `/verify` flow is `mode: 'verify'`, still the default. `getAuthorizerClaims` is exported.
+- `defineService({service, model?, validator?, hooks?, name?})` bundles. A folder's `index` can default-export one; the Express chassis fills in any missing parts from the folder's files.
+- Routes for endpoints that aren't CRUD on a table: `chassis.route(method, path, route)` on Express and `chassis.route(route)` on Lambda, with `validate`, `before`/`after` hooks and `auth: false`.
+- `database.instance` can be an async function returning the Drizzle database, for connection details fetched at start-up.
+- `listen: false` registers services without starting the Express server.
+- SQS and scheduled Lambda handlers: `chassis.sqs(processor, options?)` processes each message with JSON parsing, validation, `concurrency`, FIFO ordering per message group and partial batch failures (`batchItemFailures`), with `shouldRetry` to drop errors that aren't worth retrying. `chassis.schedule(handler, options?)` unwraps EventBridge scheduled events, validates the input and reports and rethrows failures. Both report through the project's error hooks.
+- Sentry events from api-chassis carry an `api-chassis` context and a `chassis.trigger` tag: the method, path and request ids for HTTP, the queue, message id, group, receive count and outcome for SQS, and the function for scheduled runs. Bodies, query strings and headers aren't sent. `captureError(error, context?)` is exported.
+- Configurable response and error formats, set in the project's config on both runtimes: `response.format` builds successful bodies, and `errors.classify`, `errors.format` and `errors.report` decide an error's status, client message, body and reporting. Errors the chassis raises itself go through them too. Without them, responses are unchanged.
+- `Cache.connect(options)`, `initSentry` and `flushSentry`.
+
+### Changed
+
+- Node.js 24 is now the minimum (Lambda's `nodejs24.x` runtime). CI tests on Node 24 and 26.
+- Importing api-chassis no longer loads Express, express-winston, Socket.IO, BullMQ or ioredis. They're loaded on first use, which also means Express no longer has to be installed for Lambda-only projects. `express` is now an optional peer dependency.
+- The Express chassis no longer tries to respond when a service has already sent its own response with `res`.
+- `response.flat` is optional in the types.
+- **`@sentry/node` is now a peer dependency** (8 to 11) instead of a dependency, so api-chassis reports through the project's own Sentry SDK. Projects that initialise Sentry themselves should depend on `@sentry/node` at the same version; api-chassis warns when it loaded a different version from the one that was initialised.
+- api-chassis no longer initialises Sentry when the project already has, and ignores its `sentry` option then.
+- `qs` is a dependency, for parsing query strings on Lambda.
+- The README covers both runtimes. Runtime-specific setup moved to [docs/express.md](docs/express.md) and [docs/lambda.md](docs/lambda.md).
 
 ## 0.1.1 - 2026-10-30
 

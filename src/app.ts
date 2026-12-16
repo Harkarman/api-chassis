@@ -1,27 +1,32 @@
 import {Server} from 'http';
 import type {AddressInfo} from 'net';
 import EventEmitter from 'events';
-import express, {Application} from 'express';
-import {Server as SocketServer} from 'socket.io';
-import {createAdapter} from '@socket.io/redis-adapter';
-import * as Sentry from '@sentry/node';
-import {Redis, RedisOptions} from 'ioredis';
+import type {Application, Router} from 'express';
+import type {RedisOptions} from 'ioredis';
+import type {MicroServiceNames, ServiceTypes, SubMicroServiceNames} from '.';
+import type {IAuth, ICaching, IDatabase, IErrors, IResponse} from './config';
 import {
-  Logger,
-  MicroServiceNames,
-  ServiceTypes,
-  Socket,
-  SubMicroServiceNames,
-} from '.';
-import {
-  type DrizzleDatabase,
-  MicroService,
-  registerMicroServices,
-} from './services';
-import {registerServices} from './services/register-services';
-import {InternalLogs} from './libs';
-import {LoggerOptions} from 'express-winston';
+  handleError,
+  type PipelineOptions,
+  type RouteDefinition,
+} from './core/pipeline';
+import {HttpError} from './errors';
+import {MicroService, registerMicroServices} from './services';
+import {registerRoute, registerServices} from './services/register-services';
+import {InternalLogs} from './libs/logs';
+import {Socket} from './libs/socket';
+import {Logger} from './logger';
+import type {LoggerOptions} from 'express-winston';
 import {Cache} from './libs/cache';
+import {lazy} from './libs/dependency';
+import {initSentry, type ISentry} from './libs/sentry';
+
+const express = lazy<typeof import('express')>('express');
+const socketIo = lazy<typeof import('socket.io')>('socket.io');
+const redisAdapter = lazy<typeof import('@socket.io/redis-adapter')>(
+  '@socket.io/redis-adapter'
+);
+const ioredis = lazy<typeof import('ioredis')>('ioredis');
 
 export const EVENTS = {
   SERVER_STARTED: 'SERVER_STARTED',
@@ -62,26 +67,6 @@ export interface IExpressOptions {
   limit?: string;
 }
 
-/** Anything with a Joi-style `validateAsync`, e.g. a Joi object schema. */
-export interface PayloadSchema {
-  validateAsync(value: any, options?: any): Promise<any>;
-}
-
-export interface IAuth {
-  required: boolean;
-  baseURL: string;
-  /**
-   * The shape a verified token's payload must have. The validated value is
-   * merged into `req.user`; a payload that fails validation gets a 401.
-   * Without it, any token the auth service accepts is allowed and its
-   * payload becomes `req.user`.
-   */
-  payload?: PayloadSchema;
-}
-export interface IResponse {
-  flat: boolean;
-}
-
 export interface ISocket {
   enable: boolean;
   socketCorsOrigin: string;
@@ -98,52 +83,59 @@ export interface Config {
    * Defaults to the directory of the entry script.
    */
   rootDir?: string;
-  database?: {
-    /**
-     * The Drizzle database (`drizzle({client})` with any Postgres driver).
-     * Each service's `model` file default-exports its `pgTable`.
-     */
-    instance?: DrizzleDatabase;
-  };
+  database?: IDatabase;
+  /**
+   * Set to false to register services without starting the server, e.g. to
+   * hand the app to supertest or serverless-http. Defaults to true.
+   */
+  listen?: boolean;
   auth?: IAuth;
   socket?: ISocket;
-  sentry?: {
-    dsn: string;
-    options?: Sentry.NodeOptions;
-  };
-  caching?: {
-    redisUrl: string;
-    keyPrefix: string;
-    redisOptions?: RedisOptions;
-  };
+  sentry?: ISentry;
+  caching?: ICaching;
   logger?: {
     express?: Partial<LoggerOptions>;
   };
   express?: IExpressOptions;
   response?: IResponse;
+  /** Project-specific error statuses, bodies and reporting. */
+  errors?: IErrors;
 }
+
+export type RouteMethod = 'get' | 'post' | 'patch' | 'put' | 'delete';
 
 export class Chassis {
   readonly app: Application;
   readonly server: Server;
-  /** Resolves once services are registered and the server is listening. */
+  /**
+   * Resolves once services are registered and the server is listening (or
+   * just registered, with `listen: false`).
+   */
   readonly ready: Promise<void>;
+  private readonly routes: Router;
+  private readonly options: PipelineOptions;
   constructor({
     app,
     rootDir,
     database,
+    listen = true,
     express,
     auth,
     response,
+    errors,
     logger,
     socket,
     caching,
     sentry,
   }: Config) {
     this.app = app;
+    this.options = {auth, response, errors};
     this.server = new Server(app);
-    this.initSentry(sentry);
+    initSentry(sentry);
     this.init(express?.limit ?? '50mb', logger?.express);
+    // Mounted before the services and the 404 handler, so routes added at
+    // any time are reachable.
+    this.routes = this.initRoutes();
     this.initSocket(socket?.enable, socket?.redis, socket?.socketCorsOrigin);
     this.initCache(caching);
     const microServicesRegistered = registerMicroServices(rootDir).then(
@@ -156,11 +148,15 @@ export class Chassis {
       auth,
       response,
       database,
-      rootDir
+      rootDir,
+      errors
     ).then(services => {
       Services.set(services);
       this.initExpress404();
       ChassisEvents.emit(EVENTS.SERVICES_REGISTERED, true);
+      if (!listen) {
+        return;
+      }
       return new Promise<void>((resolve, reject) => {
         this.server.once('error', reject);
         this.server.listen(process.env.PORT ?? 3000, () => {
@@ -183,12 +179,27 @@ export class Chassis {
     });
   }
 
+  /**
+   * Adds an endpoint that isn't CRUD on a table. It goes through the same
+   * auth, hooks, validation and error handling as service methods.
+   */
+  route(method: RouteMethod, path: string, route: RouteDefinition): this {
+    registerRoute(this.routes, method, path, route, this.options);
+    return this;
+  }
+
   private init(limit: string = '50mb', loggerOptions?: Partial<LoggerOptions>) {
     // Express 5 defaults to the "simple" parser; keep nested query objects
     // (e.g. ?price[$gt]=5) working as they did on Express 4.
     this.app.set('query parser', 'extended');
     this.app.use(InternalLogs.middleware(loggerOptions));
-    this.app.use(express.json({limit}));
+    this.app.use(express().json({limit}));
+  }
+
+  private initRoutes() {
+    const routes = express().Router();
+    this.app.use(routes);
+    return routes;
   }
 
   private initSocket(
@@ -197,17 +208,18 @@ export class Chassis {
     socketCorsOrigin?: string
   ) {
     if (enable) {
-      Socket.io = new SocketServer(this.server, {
+      Socket.io = new (socketIo().Server)(this.server, {
         cors: {
           origin: socketCorsOrigin,
         },
       });
       if (redis) {
+        const {Redis} = ioredis();
         const pubClient = redis.url
           ? new Redis(redis.url, redis.redisOptions ?? {})
           : new Redis(redis.redisOptions ?? {});
         const subClient = pubClient.duplicate();
-        Socket.io.adapter(createAdapter(pubClient, subClient));
+        Socket.io.adapter(redisAdapter().createAdapter(pubClient, subClient));
         Logger.info('Redis added to socket');
       }
     }
@@ -221,48 +233,19 @@ export class Chassis {
       });
     });
 
-    this.app.use((req, res) => {
-      return res.status(404).send({
-        message: 'Not found',
-      });
+    this.app.use(async (req, res) => {
+      const {status, body} = await handleError(
+        new HttpError(404, 'Not found'),
+        this.options,
+        req
+      );
+      return res.status(status!).send(body);
     });
   }
 
   private initCache(caching: Config['caching']): void {
-    if (!caching) {
-      return;
+    if (caching) {
+      Cache.connect(caching);
     }
-    const {redisUrl, keyPrefix, redisOptions = {}} = caching;
-    Cache.client = new Redis(redisUrl, {
-      keyPrefix: keyPrefix,
-      ...redisOptions,
-    });
-    Cache.client.on('connect', () => {
-      Logger.info('Successfully connected to Redis Cache 🎉');
-    });
-
-    Cache.client.on('error', (error: any) => {
-      Logger.error('Unable connected to Redis Cache', {
-        error,
-      });
-    });
-  }
-
-  private initSentry(sentry: Config['sentry']) {
-    if (!sentry?.dsn) {
-      return;
-    }
-
-    const {dsn, options = {}} = sentry;
-
-    // HTTP, Express, Postgres and unhandled-rejection integrations are
-    // enabled by default in @sentry/node >= 8; Express errors are captured via
-    // diagnostics channels, so no request/error middleware is needed.
-    Sentry.init({
-      dsn,
-      // Performance Monitoring
-      tracesSampleRate: 1.0, // Capture 100% of the transactions, reduce in production!,
-      ...options,
-    });
   }
 }
