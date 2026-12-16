@@ -32,7 +32,10 @@ import {
 
 export {getJWTDecoded} from '../core/pipeline';
 
-const express = lazy<typeof import('express')>('express');
+const express = lazy<typeof import('express')>(
+  'express',
+  'The Express chassis'
+);
 
 type Method = 'get' | 'post' | 'patch' | 'put' | 'delete';
 

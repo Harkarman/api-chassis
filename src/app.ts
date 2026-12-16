@@ -21,12 +21,22 @@ import {Cache} from './libs/cache';
 import {lazy} from './libs/dependency';
 import {initSentry, type ISentry} from './libs/sentry';
 
-const express = lazy<typeof import('express')>('express');
-const socketIo = lazy<typeof import('socket.io')>('socket.io');
-const redisAdapter = lazy<typeof import('@socket.io/redis-adapter')>(
-  '@socket.io/redis-adapter'
+const express = lazy<typeof import('express')>(
+  'express',
+  'The Express chassis'
 );
-const ioredis = lazy<typeof import('ioredis')>('ioredis');
+const socketIo = lazy<typeof import('socket.io')>(
+  'socket.io',
+  'Socket.IO support'
+);
+const redisAdapter = lazy<typeof import('@socket.io/redis-adapter')>(
+  '@socket.io/redis-adapter',
+  'The Socket.IO Redis adapter'
+);
+const ioredis = lazy<typeof import('ioredis')>(
+  'ioredis',
+  'The Socket.IO Redis adapter'
+);
 
 export const EVENTS = {
   SERVER_STARTED: 'SERVER_STARTED',

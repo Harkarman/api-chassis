@@ -111,12 +111,17 @@ export interface SqsOptions<T = any> {
    */
   shouldRetry?(error: unknown, message: SqsMessage<T>): boolean;
   /**
-   * Report failures to retry as `batchItemFailures` (the default), which
-   * needs `functionResponseType: ReportBatchItemFailures` on the event
-   * source. Set to false to throw instead, so Lambda retries the whole
-   * batch.
+   * What to do when messages should be retried, once the batch has been
+   * processed:
+   *
+   * - `'throw'` (the default): throw, so Lambda retries the whole batch,
+   *   including the messages that succeeded.
+   * - `'return'`: return the failed messages as `batchItemFailures`, so only
+   *   those are retried. The event source must have `functionResponseType:
+   *   ReportBatchItemFailures`; without it Lambda ignores the list and
+   *   deletes the failed messages.
    */
-  partialFailures?: boolean;
+  onFailure?: 'throw' | 'return';
 }
 
 export interface ScheduleOptions {
@@ -245,7 +250,7 @@ export class LambdaChassis {
       validate,
       concurrency = 1,
       shouldRetry,
-      partialFailures = true,
+      onFailure = 'throw',
     } = options;
 
     return async (event, context) => {
@@ -255,6 +260,7 @@ export class LambdaChassis {
       await this.ready();
 
       const failed = new Set<string>();
+      let firstError: unknown;
       let dropped = 0;
       let reported = false;
 
@@ -294,6 +300,7 @@ export class LambdaChassis {
           await reportError(info, this.options);
           reported ||= info.report;
           if (retry) {
+            firstError ??= error;
             failed.add(record.messageId);
             return false;
           }
@@ -326,9 +333,10 @@ export class LambdaChassis {
           `SQS ${queueName(records[0] ?? ({} as SqsRecord)) ?? ''} ${records.length} messages, ${failed.size} to retry, ${dropped} dropped ${Date.now() - started}ms`
         );
       }
-      if (failed.size && !partialFailures) {
+      if (failed.size && onFailure !== 'return') {
         throw new Error(
-          `${failed.size} of ${records.length} SQS messages failed; retrying the batch`
+          `${failed.size} of ${records.length} SQS messages failed; retrying the batch`,
+          {cause: firstError}
         );
       }
       // Keep the batch's order, as Lambda expects for FIFO queues.

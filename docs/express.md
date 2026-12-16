@@ -131,6 +131,8 @@ Express supports the `'verify'` mode described in the [README](../README.md#auth
 
 ## Queues and sockets
 
+Install what you use: `npm install bullmq ioredis` for queues, `socket.io` for sockets (plus `@socket.io/redis-adapter ioredis` for the Redis adapter) and `ioredis` for `Cache`. If something is missing, api-chassis throws an error naming the package.
+
 ```ts
 import express from 'express';
 import {Chassis, Queue, Socket} from 'api-chassis';
@@ -199,8 +201,8 @@ Pass `listen: false` to register everything without starting the server. `chassi
 | `response`       | `{ flat?, format? }`. See [Response and error formats](../README.md#response-and-error-formats).              |
 | `errors`         | `{ classify?, format?, report? }`. See [Response and error formats](../README.md#response-and-error-formats). |
 | `express`        | `{ limit }`: JSON body size limit (default `50mb`).                                                           |
-| `caching`        | `{ redisUrl, keyPrefix, redisOptions? }` enables `Cache`.                                                     |
-| `socket`         | `{ enable, socketCorsOrigin, redis? }` enables Socket.IO.                                                     |
+| `caching`        | `{ redisUrl, keyPrefix, redisOptions? }` enables `Cache` (install `ioredis`).                                 |
+| `socket`         | `{ enable, socketCorsOrigin, redis? }` enables Socket.IO (install `socket.io`).                               |
 | `sentry`         | `{ dsn, options? }` initialises Sentry (install `@sentry/node`). `{ sdk }` reports through your own SDK.      |
 | `logger.express` | Options passed to express-winston.                                                                            |
 

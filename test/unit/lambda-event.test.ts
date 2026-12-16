@@ -1,4 +1,5 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
+import {Logger} from '../../src/logger';
 import {getAuthorizerClaims} from '../../src/core/pipeline';
 import {isHttpError} from '../../src/errors';
 import {toLambdaRequest} from '../../src/lambda/event';
@@ -73,6 +74,33 @@ describe('toLambdaRequest (REST API, payload 1.0)', () => {
     });
     expect(req.body).toBeUndefined();
     expect(req.rawBody).toBe('a=1');
+  });
+
+  it('parses a JSON object sent without a content type', () => {
+    expect(toLambdaRequest({...event, headers: {}}).body).toEqual({
+      name: 'bolt',
+    });
+    const text = toLambdaRequest({...event, headers: {}, body: 'plain {'});
+    expect(text.body).toBeUndefined();
+    expect(text.rawBody).toBe('plain {');
+    expect(
+      toLambdaRequest({...event, headers: {}, body: '123'}).body
+    ).toBeUndefined();
+  });
+
+  it('warns once per content type about unparsed bodies', () => {
+    const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+    const send = () =>
+      toLambdaRequest({
+        ...event,
+        headers: {'content-type': 'text/x-unparsed'},
+        body: 'secret',
+      });
+    send();
+    send();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][1]).toEqual({contentType: 'text/x-unparsed'});
+    warn.mockRestore();
   });
 
   it('rejects malformed JSON with a 400', () => {

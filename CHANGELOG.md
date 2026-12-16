@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is below 1.0.0, minor releases may contain breaking changes.
 
+## Unreleased
+
+### Changed
+
+- **`chassis.sqs()` now throws by default when a message should be retried**, so Lambda retries the batch whatever the event source's settings. Before, it returned `batchItemFailures`, which Lambda ignores unless the event source has `functionResponseType: ReportBatchItemFailures`, silently deleting the failed messages. The new `onFailure: 'throw' | 'return'` option replaces `partialFailures`. If you have that setting, pass `onFailure: 'return'` to keep retrying only the failed messages.
+- **`bullmq`, `ioredis`, `socket.io` and `@socket.io/redis-adapter` are now optional peer dependencies**, so Lambda projects don't install them. Projects that use `Queue`, `Cache` or sockets need to install them; using one without its package throws an error naming it.
+- On Lambda, a JSON object or array sent without a `Content-Type` is parsed. Bodies that aren't parsed log a warning, once per content type, instead of silently arriving as `undefined`.
+
+### Fixed
+
+- Logged errors were written as `{}`. They now include the name, message, stack, causes and simple properties such as `code`.
+- Log lines have a `timestamp`, which was configured but never written.
+
+### Security
+
+- Errors from micro-service clients were logged with the request's axios config, including its headers. Objects attached to errors are no longer logged.
+
 ## 0.3.0 - 2026-12-16
 
 ### Added

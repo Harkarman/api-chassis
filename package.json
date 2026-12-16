@@ -47,22 +47,28 @@
     "pretest": "npm run build"
   },
   "dependencies": {
-    "@socket.io/redis-adapter": "^8.3.0",
     "axios": "^1.21.0",
-    "bullmq": "^6.5.1",
     "express-winston": "^4.2.0",
-    "ioredis": "^6.0.0",
     "qs": "^6.17.1",
-    "socket.io": "^4.8.4",
     "winston": "^3.19.0"
   },
   "peerDependencies": {
     "@sentry/node": "^8.0.0 || ^9.0.0 || ^10.0.0 || ^11.0.0",
+    "@socket.io/redis-adapter": "^8.3.0",
+    "bullmq": "^6.5.1",
     "drizzle-orm": ">=0.45.0 <2.0.0 || >=1.0.0-rc.1 <1.0.0",
-    "express": "^5.0.0"
+    "express": "^5.0.0",
+    "ioredis": "^6.0.0",
+    "socket.io": "^4.8.4"
   },
   "peerDependenciesMeta": {
     "@sentry/node": {
+      "optional": true
+    },
+    "@socket.io/redis-adapter": {
+      "optional": true
+    },
+    "bullmq": {
       "optional": true
     },
     "drizzle-orm": {
@@ -70,21 +76,31 @@
     },
     "express": {
       "optional": true
+    },
+    "ioredis": {
+      "optional": true
+    },
+    "socket.io": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.13",
     "@eslint/js": "^10.0.1",
     "@sentry/node": "^11.10.0",
+    "@socket.io/redis-adapter": "^8.3.0",
     "@types/express": "^5.0.6",
     "@types/node": "^24.19.2",
     "@types/pg": "^8.23.1",
     "@types/qs": "^6.15.1",
+    "bullmq": "^6.5.1",
     "drizzle-orm": "^0.45.4",
     "eslint": "^10.13.0",
     "express": "^5.3.0",
+    "ioredis": "^6.0.0",
     "pg": "^8.23.1",
     "prettier": "^3.9.10",
+    "socket.io": "^4.8.4",
     "tsup": "^9.0.0",
     "typescript": "~6.0",
     "typescript-eslint": "^8.72.1",

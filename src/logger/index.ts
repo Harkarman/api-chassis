@@ -1,4 +1,5 @@
 import winston from 'winston';
+import {errorReplacer} from './serialize-error';
 
 export type Level =
   'error' | 'warn' | 'info' | 'http' | 'verbose' | 'debug' | 'silly';
@@ -8,9 +9,10 @@ export class Logger {
   static readonly instance = winston.createLogger({
     transports: [new winston.transports.Console()],
     format: winston.format.combine(
-      winston.format.json(),
-      winston.format.errors({stack: true}), // <-- use errors format
-      winston.format.timestamp()
+      winston.format.errors({stack: true}),
+      winston.format.timestamp(),
+      // Last: it writes out the line, so later formats would be ignored.
+      winston.format.json({replacer: errorReplacer})
     ),
     exitOnError: false,
   });

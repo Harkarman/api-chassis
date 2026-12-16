@@ -10,7 +10,7 @@ Handlers accept API Gateway proxy events from REST APIs (`http` events in `serve
 npm install api-chassis drizzle-orm pg
 ```
 
-Express isn't needed. Importing api-chassis doesn't load Express, Socket.IO or BullMQ.
+Express, Socket.IO, BullMQ and ioredis aren't needed. Add `ioredis` if you use `Cache`. In TypeScript, keep `skipLibCheck` on, because api-chassis's types mention these packages.
 
 **`chassis.ts`**: set up once, in a module every handler imports. Lambda runs it once per container.
 
@@ -104,18 +104,18 @@ export const handler = chassis.route({
 
 Services and hooks receive a request object in place of Express's `req`:
 
-| Field                | Contents                                                                                                   |
-| -------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `method`, `path`     | From the event, for both payload formats.                                                                  |
-| `originalUrl`, `url` | The path and query string.                                                                                 |
-| `headers`            | Lowercased. Repeated headers are joined with `, `, and cookies go in `cookie`.                             |
-| `params`             | The event's path parameters.                                                                               |
-| `query`              | Parsed like Express's extended parser, so `?price[$gt]=5` arrives as `{ price: { $gt: '5' } }`.            |
-| `body`               | The parsed body for `application/json` and `*/*+json`, otherwise `undefined`. Malformed JSON gets a `400`. |
-| `rawBody`            | The body as received, base64-decoded. Use it for form posts and webhook signatures.                        |
-| `user`               | Set by auth.                                                                                               |
-| `event`, `context`   | The raw Lambda event and context.                                                                          |
-| `requestContext`     | The event's request context.                                                                               |
+| Field                | Contents                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `method`, `path`     | From the event, for both payload formats.                                                                                                                                                                           |
+| `originalUrl`, `url` | The path and query string.                                                                                                                                                                                          |
+| `headers`            | Lowercased. Repeated headers are joined with `, `, and cookies go in `cookie`.                                                                                                                                      |
+| `params`             | The event's path parameters.                                                                                                                                                                                        |
+| `query`              | Parsed like Express's extended parser, so `?price[$gt]=5` arrives as `{ price: { $gt: '5' } }`.                                                                                                                     |
+| `body`               | The parsed body for `application/json` and `*/*+json`, or with no `Content-Type` when it's a JSON object or array. Otherwise `undefined`, with a warning logged once per content type. Malformed JSON gets a `400`. |
+| `rawBody`            | The body as received, base64-decoded. Use it for form posts and webhook signatures.                                                                                                                                 |
+| `user`               | Set by auth.                                                                                                                                                                                                        |
+| `event`, `context`   | The raw Lambda event and context.                                                                                                                                                                                   |
+| `requestContext`     | The event's request context.                                                                                                                                                                                        |
 
 `res` has `status(code)`, `setHeader(name, value)` and `getHeader(name)`. A status or headers set there are used for a successful response:
 
@@ -201,7 +201,7 @@ const invoices = MicroServices.get('billing', 'invoices');
 
 ## SQS queues
 
-`chassis.sqs(processor, options?)` returns a handler for an SQS event source. The processor runs once per message. When it throws, that message is retried and the rest of the batch isn't affected.
+`chassis.sqs(processor, options?)` returns a handler for an SQS event source. The processor runs once per message. When it throws, the rest of the batch is still processed, and then Lambda retries (see `onFailure` below).
 
 ```ts
 import Joi from 'joi';
@@ -229,10 +229,19 @@ functions:
       - sqs:
           arn: ${self:custom.tasksQueueArn}
           batchSize: 10
-          functionResponseType: ReportBatchItemFailures
 ```
 
-**Set `functionResponseType: ReportBatchItemFailures` on the event source.** The handler reports the messages to retry as `batchItemFailures`. Without that setting, Lambda ignores the list and deletes the whole batch, failed messages included. If you can't set it, pass `partialFailures: false`: the handler then throws when any message should be retried, and Lambda retries the whole batch.
+**`onFailure`** decides what happens when messages need a retry, once the batch has been processed:
+
+- **`'throw'`** (the default): the handler throws, and Lambda retries the whole batch. Messages that succeeded run again, so use it with `batchSize: 1` or a processor that can safely repeat work. It needs no settings on the event source.
+- **`'return'`**: the handler returns the failed messages as `batchItemFailures`, and only those are retried. **The event source must have `functionResponseType: ReportBatchItemFailures`.** Without it, Lambda ignores the list and deletes the failed messages.
+
+```yaml
+- sqs:
+    arn: ${self:custom.tasksQueueArn}
+    batchSize: 10
+    functionResponseType: ReportBatchItemFailures # with onFailure: 'return'
+```
 
 The processor receives a message with:
 
@@ -316,7 +325,7 @@ Unexpected errors from HTTP, SQS and scheduled handlers are reported, and the qu
 | `cors`            | `true` or `{ origin?, credentials?, allowHeaders?, maxAge? }`. See [CORS](#cors).                             |
 | `services`        | Bundles to register up front for `Services.get()`.                                                            |
 | `microServices`   | Micro-service definition classes.                                                                             |
-| `caching`         | `{ redisUrl, keyPrefix, redisOptions? }` enables `Cache`.                                                     |
+| `caching`         | `{ redisUrl, keyPrefix, redisOptions? }` enables `Cache` (install `ioredis`).                                 |
 | `sentry`          | `{ sdk }` reports through your Sentry SDK. `{ dsn, options? }` initialises Sentry.                            |
 | `logger.requests` | `false` turns off the per-request, per-batch and per-run log lines.                                           |
 

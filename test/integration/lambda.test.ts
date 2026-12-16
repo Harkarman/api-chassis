@@ -535,10 +535,13 @@ describe.each<Format>(['cjs', 'esm'])('lambda (%s build)', format => {
 
     it('retries only the messages that failed', async () => {
       const seen: unknown[] = [];
-      const handler = chassis.createLambdaChassis(quiet).sqs(({body}) => {
-        seen.push(body);
-        if (body.fail) throw new Error('boom');
-      });
+      const handler = chassis.createLambdaChassis(quiet).sqs(
+        ({body}) => {
+          seen.push(body);
+          if (body.fail) throw new Error('boom');
+        },
+        {onFailure: 'return'}
+      );
       const result = await handler(
         sqsEvent([
           {id: '1', body: {n: 1}},
@@ -557,6 +560,7 @@ describe.each<Format>(['cjs', 'esm'])('lambda (%s build)', format => {
           seen.push(body);
         },
         {
+          onFailure: 'return',
           validate: {
             async validateAsync(body: any) {
               if (!body.jobId) throw new Error('"jobId" is required');
@@ -589,7 +593,10 @@ describe.each<Format>(['cjs', 'esm'])('lambda (%s build)', format => {
             }
             throw new formats.AppError('broken', {statusCode: 500});
           },
-          {shouldRetry: error => error instanceof Retryable}
+          {
+            onFailure: 'return',
+            shouldRetry: error => error instanceof Retryable,
+          }
         );
       const result = await handler(
         sqsEvent([
@@ -609,6 +616,7 @@ describe.each<Format>(['cjs', 'esm'])('lambda (%s build)', format => {
           throw new Error('boom');
         },
         {
+          onFailure: 'return',
           shouldRetry: () => {
             throw new Error('bug');
           },
@@ -626,7 +634,7 @@ describe.each<Format>(['cjs', 'esm'])('lambda (%s build)', format => {
           seen.push(messageId);
           if (body.fail) throw new Error('boom');
         },
-        {concurrency: 2}
+        {concurrency: 2, onFailure: 'return'}
       );
       const result = await handler(
         sqsEvent([
@@ -662,15 +670,37 @@ describe.each<Format>(['cjs', 'esm'])('lambda (%s build)', format => {
       expect(peak).toBe(1);
     });
 
-    it('throws instead with partialFailures: false', async () => {
+    it('throws by default, after processing the whole batch', async () => {
+      const seen: string[] = [];
+      const handler = chassis
+        .createLambdaChassis(quiet)
+        .sqs(({messageId, body}) => {
+          seen.push(messageId);
+          if (body.fail) throw new Error('boom');
+        });
+      await expect(
+        handler(
+          sqsEvent([
+            {id: '1', body: {fail: true}},
+            {id: '2', body: {}},
+          ])
+        )
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/1 of 2 SQS messages failed/),
+        cause: {message: 'boom'},
+      });
+      expect(seen).toEqual(['1', '2']);
+    });
+
+    it('does not throw for messages shouldRetry drops', async () => {
       const handler = chassis.createLambdaChassis(quiet).sqs(
         () => {
           throw new Error('boom');
         },
-        {partialFailures: false}
+        {shouldRetry: () => false}
       );
-      await expect(handler(sqsEvent([{id: '1', body: {}}]))).rejects.toThrow(
-        /1 of 1 SQS messages failed/
+      expect(failures(await handler(sqsEvent([{id: '1', body: {}}])))).toEqual(
+        []
       );
     });
 
