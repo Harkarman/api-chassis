@@ -20,6 +20,7 @@ export {
   initSentry,
   type ISentry,
   type ReportContext,
+  type SentrySdk,
 } from './libs/sentry';
 
 export interface ServiceTypes {

@@ -292,7 +292,16 @@ Both handlers wait for the same once-per-container start-up as HTTP handlers, so
 
 Each request is logged as one line, `HTTP GET /widgets?price%5B%24gt%5D=5 200 12ms`, without headers. SQS batches log `SQS dev-jobs.fifo 10 messages, 1 to retry, 0 dropped 340ms`, and scheduled runs `SCHEDULE <function name> ok 120ms`. Turn these off with `logger: {requests: false}`.
 
-For Sentry, the recommended Lambda setup is `@sentry/aws-serverless` initialised in an `instrument.js` loaded through `NODE_OPTIONS: --import ./instrument.js`, with `@sentry/node` at the same version in your dependencies. That gives you tracing and Lambda context on every event. Don't pass `sentry` to `createLambdaChassis`: api-chassis finds your client and reports through it, adding where each error happened (the request, the SQS message or the scheduled function). See [Sentry](../README.md#sentry) for the details.
+For Sentry, the recommended Lambda setup is `@sentry/aws-serverless` initialised in an `instrument.js` loaded through `NODE_OPTIONS: --import ./instrument.js`. That gives you tracing and Lambda context on every event. Pass the same package to the chassis, and it reports through it, adding where each error happened (the request, the SQS message or the scheduled function):
+
+```ts
+import * as Sentry from '@sentry/aws-serverless';
+import {createLambdaChassis} from 'api-chassis';
+
+export const chassis = createLambdaChassis({sentry: {sdk: Sentry}});
+```
+
+If you bundle your handlers, mark `@sentry/*` as external and ship it in `node_modules`, so your handlers and `instrument.js` share one copy. See [Sentry](../README.md#sentry) for the details.
 
 Unexpected errors from HTTP, SQS and scheduled handlers are reported, and the queue is flushed before the handler returns, so events aren't lost when Lambda freezes the container.
 
@@ -308,7 +317,7 @@ Unexpected errors from HTTP, SQS and scheduled handlers are reported, and the qu
 | `services`        | Bundles to register up front for `Services.get()`.                                                            |
 | `microServices`   | Micro-service definition classes.                                                                             |
 | `caching`         | `{ redisUrl, keyPrefix, redisOptions? }` enables `Cache`.                                                     |
-| `sentry`          | `{ dsn, options? }` initialises Sentry.                                                                       |
+| `sentry`          | `{ sdk }` reports through your Sentry SDK. `{ dsn, options? }` initialises Sentry.                            |
 | `logger.requests` | `false` turns off the per-request, per-batch and per-run log lines.                                           |
 
 | Environment variable | Used for                                                       |

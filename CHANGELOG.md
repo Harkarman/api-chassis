@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is below 1.0.0, minor releases may contain breaking changes.
 
+## 0.3.0 - 2026-12-16
+
+### Added
+
+- `sentry.sdk`: pass your own Sentry, such as `@sentry/aws-serverless`, and api-chassis reports and flushes through it. There's no need to add `@sentry/node` at a matching version any more.
+
+### Changed
+
+- **`@sentry/node` is now an optional peer dependency**, so it isn't installed automatically. Projects that pass `sentry: {dsn}` without `sentry.sdk` need to install it themselves; start-up fails with an error saying so when it's missing.
+- `@sentry/node` is only loaded when Sentry is used, which shortens Lambda cold starts.
+- `sentry.dsn` is optional in the types.
+
 ## 0.2.0 - 2026-12-16
 
 ### Added

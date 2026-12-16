@@ -19,7 +19,7 @@ describe('Sentry SDK mismatch', () => {
 
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toMatch(
-      /initialised with @sentry\/node 10\.61\.0.*Add @sentry\/node@10\.61\.0/
+      /SDK version 10\.61\.0, but api-chassis loaded @sentry\/node .*sentry: \{sdk: Sentry\}/
     );
   });
 });
