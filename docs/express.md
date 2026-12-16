@@ -201,7 +201,7 @@ Pass `listen: false` to register everything without starting the server. `chassi
 | `express`        | `{ limit }`: JSON body size limit (default `50mb`).                                                           |
 | `caching`        | `{ redisUrl, keyPrefix, redisOptions? }` enables `Cache`.                                                     |
 | `socket`         | `{ enable, socketCorsOrigin, redis? }` enables Socket.IO.                                                     |
-| `sentry`         | `{ dsn, options? }` initialises Sentry.                                                                       |
+| `sentry`         | `{ dsn, options? }` initialises Sentry (install `@sentry/node`). `{ sdk }` reports through your own SDK.      |
 | `logger.express` | Options passed to express-winston.                                                                            |
 
 | Environment variable | Used for                                                       |

@@ -62,6 +62,9 @@
     "express": "^5.0.0"
   },
   "peerDependenciesMeta": {
+    "@sentry/node": {
+      "optional": true
+    },
     "drizzle-orm": {
       "optional": true
     },

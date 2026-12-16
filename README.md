@@ -33,7 +33,7 @@ On Express the chassis finds these folders on disk and mounts each one at `/<fol
 - Express **5**, for the Express runtime only
 - `drizzle-orm` (0.45+ or 1.x) and a Postgres driver such as `pg`, for services backed by a table. They're optional peer dependencies: services that don't use a database don't need them.
 - Redis, if you use caching, queues or the Socket.IO Redis adapter
-- `@sentry/node` 8 to 11, a peer dependency that npm and pnpm install for you. If your project sets Sentry up itself (for example with `@sentry/aws-serverless`), add `@sentry/node` at the same version as a direct dependency. See [Sentry](#sentry).
+- A Sentry SDK, version 8 to 11, if you use Sentry: `@sentry/node` or a package built on it, such as `@sentry/aws-serverless`. It's optional and isn't installed for you. See [Sentry](#sentry).
 
 ## Getting started
 
@@ -395,10 +395,19 @@ Request bodies, query strings and headers aren't sent. `captureError(error, cont
 
 There are two ways to set Sentry up:
 
-- **Let api-chassis do it:** pass `sentry: {dsn, options?}`.
-- **Set it up yourself,** before api-chassis loads, for example in an `instrument.js` loaded with `node --import`. Do this to get Sentry's tracing of HTTP, Postgres and AWS SDK calls, which only works when Sentry starts first, or to use `@sentry/aws-serverless` on Lambda. api-chassis then reports through your client, and ignores its own `sentry` option.
+- **Let api-chassis do it:** install `@sentry/node` and pass `sentry: {dsn, options?}`.
+- **Set it up yourself,** before api-chassis loads, for example in an `instrument.js` loaded with `node --import`. Do this to get Sentry's tracing of HTTP, Postgres and AWS SDK calls, which only works when Sentry starts first, or to use `@sentry/aws-serverless` on Lambda. Then pass your Sentry to api-chassis as `sentry.sdk`, and it reports through that:
 
-Sentry keeps each SDK version separate, so api-chassis must load the same `@sentry/node` as your setup. Add `@sentry/node` to your dependencies at the same version as the Sentry package you initialise (`@sentry/aws-serverless` 10.61 uses `@sentry/node` 10.61). With npm this is required: without it, npm installs a second copy for api-chassis. If the versions differ, api-chassis logs `Sentry was initialised with @sentry/node <version>, but api-chassis loaded <version>` with the fix, because its reports would otherwise go nowhere.
+  ```ts
+  import * as Sentry from '@sentry/aws-serverless';
+  import {createLambdaChassis} from 'api-chassis';
+
+  export const chassis = createLambdaChassis({sentry: {sdk: Sentry}});
+  ```
+
+`sentry.sdk` works the same on Express, with any SDK version from 8 to 11, and `@sentry/node` doesn't have to be installed separately. If you pass a `dsn` as well, api-chassis initialises that SDK unless you already have.
+
+Without `sentry.sdk`, api-chassis looks for an initialised `@sentry/node`. That only works when it finds the same version you initialised, because Sentry keeps each version separate. If it doesn't, it logs `Sentry was initialised with SDK version <version>, but api-chassis loaded @sentry/node <version>`, because its reports would otherwise go nowhere. Passing `sentry.sdk` fixes that.
 
 On Lambda, queued events are flushed before each handler returns, so they aren't lost when the container freezes.
 
