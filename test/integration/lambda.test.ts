@@ -64,6 +64,26 @@ function httpApiEvent(
   };
 }
 
+/** An SQS event; give a group id to make it a FIFO message. */
+function sqsEvent(messages: {id: string; body: unknown; group?: string}[]) {
+  return {
+    Records: messages.map(({id, body, group}) => ({
+      messageId: id,
+      receiptHandle: `rh-${id}`,
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+      attributes: {
+        ApproximateReceiveCount: '1',
+        ...(group ? {MessageGroupId: group} : {}),
+      },
+      messageAttributes: {},
+      eventSourceARN: 'arn:aws:sqs:ap-south-1:123456789012:dev-jobs.fifo',
+    })),
+  };
+}
+
+const failures = (result: {batchItemFailures: {itemIdentifier: string}[]}) =>
+  result.batchItemFailures.map(f => f.itemIdentifier);
+
 const json = (result: {body: string}) =>
   result.body ? JSON.parse(result.body) : undefined;
 
@@ -503,6 +523,233 @@ describe.each<Format>(['cjs', 'esm'])('lambda (%s build)', format => {
       const res = await handler(restEvent('GET', '/x'));
       expect(res.statusCode).toBe(500);
       expect(json(res)).toEqual({message: 'Something went wrong'});
+    });
+  });
+
+  describe('sqs', () => {
+    let formats: any;
+    beforeAll(async () => {
+      formats = await fixture('formats.mjs');
+    });
+    const quiet = {logger: {requests: false}};
+
+    it('retries only the messages that failed', async () => {
+      const seen: unknown[] = [];
+      const handler = chassis.createLambdaChassis(quiet).sqs(({body}) => {
+        seen.push(body);
+        if (body.fail) throw new Error('boom');
+      });
+      const result = await handler(
+        sqsEvent([
+          {id: '1', body: {n: 1}},
+          {id: '2', body: {n: 2, fail: true}},
+          {id: '3', body: {n: 3}},
+        ])
+      );
+      expect(failures(result)).toEqual(['2']);
+      expect(seen).toHaveLength(3);
+    });
+
+    it('validates bodies and passes the validated value on', async () => {
+      const seen: unknown[] = [];
+      const handler = chassis.createLambdaChassis(quiet).sqs(
+        ({body}) => {
+          seen.push(body);
+        },
+        {
+          validate: {
+            async validateAsync(body: any) {
+              if (!body.jobId) throw new Error('"jobId" is required');
+              return {...body, validated: true};
+            },
+          },
+        }
+      );
+      const result = await handler(
+        sqsEvent([
+          {id: '1', body: {jobId: 'j1'}},
+          {id: '2', body: {}},
+          {id: '3', body: 'not json'},
+        ])
+      );
+      expect(failures(result)).toEqual(['2', '3']);
+      expect(seen).toEqual([{jobId: 'j1', validated: true}]);
+    });
+
+    it('drops what shouldRetry rejects, reporting through the error hooks', async () => {
+      formats.reported.length = 0;
+      class Retryable extends Error {}
+      const handler = chassis
+        .createLambdaChassis({...formats.default, ...quiet})
+        .sqs(
+          ({body}) => {
+            if (body.kind === 'retryable') throw new Retryable('later');
+            if (body.kind === 'expected') {
+              throw new formats.ExpectedError('stale', {suppressAlert: true});
+            }
+            throw new formats.AppError('broken', {statusCode: 500});
+          },
+          {shouldRetry: error => error instanceof Retryable}
+        );
+      const result = await handler(
+        sqsEvent([
+          {id: '1', body: {kind: 'retryable'}},
+          {id: '2', body: {kind: 'expected'}},
+          {id: '3', body: {kind: 'broken'}},
+        ])
+      );
+      expect(failures(result)).toEqual(['1']);
+      // suppressAlert kept the expected error out of the reporter.
+      expect(formats.reported).toEqual([500, 500]);
+    });
+
+    it('retries when shouldRetry throws', async () => {
+      const handler = chassis.createLambdaChassis(quiet).sqs(
+        () => {
+          throw new Error('boom');
+        },
+        {
+          shouldRetry: () => {
+            throw new Error('bug');
+          },
+        }
+      );
+      expect(failures(await handler(sqsEvent([{id: '1', body: {}}])))).toEqual([
+        '1',
+      ]);
+    });
+
+    it('keeps FIFO order: a failure holds back the rest of its group', async () => {
+      const seen: string[] = [];
+      const handler = chassis.createLambdaChassis(quiet).sqs(
+        ({messageId, body}) => {
+          seen.push(messageId);
+          if (body.fail) throw new Error('boom');
+        },
+        {concurrency: 2}
+      );
+      const result = await handler(
+        sqsEvent([
+          {id: 'a1', body: {}, group: 'a'},
+          {id: 'b1', body: {}, group: 'b'},
+          {id: 'a2', body: {fail: true}, group: 'a'},
+          {id: 'b2', body: {}, group: 'b'},
+          {id: 'a3', body: {}, group: 'a'},
+        ])
+      );
+      // Reported in batch order; a3 never ran.
+      expect(failures(result)).toEqual(['a2', 'a3']);
+      expect(seen).not.toContain('a3');
+      expect(seen.filter(id => id.startsWith('a'))).toEqual(['a1', 'a2']);
+      expect(seen.filter(id => id.startsWith('b'))).toEqual(['b1', 'b2']);
+    });
+
+    it('runs one message per FIFO group at a time', async () => {
+      let running = 0;
+      let peak = 0;
+      const handler = chassis.createLambdaChassis(quiet).sqs(
+        async () => {
+          running++;
+          peak = Math.max(peak, running);
+          await new Promise(resolve => setTimeout(resolve, 5));
+          running--;
+        },
+        {concurrency: 5}
+      );
+      await handler(
+        sqsEvent(['1', '2', '3'].map(id => ({id, body: {}, group: 'same'})))
+      );
+      expect(peak).toBe(1);
+    });
+
+    it('throws instead with partialFailures: false', async () => {
+      const handler = chassis.createLambdaChassis(quiet).sqs(
+        () => {
+          throw new Error('boom');
+        },
+        {partialFailures: false}
+      );
+      await expect(handler(sqsEvent([{id: '1', body: {}}]))).rejects.toThrow(
+        /1 of 1 SQS messages failed/
+      );
+    });
+
+    it('uses services and the database, and retries the batch if start-up fails', async () => {
+      let attempts = 0;
+      const lambda = chassis.createLambdaChassis({
+        ...quiet,
+        database: {
+          instance: async () => {
+            if (++attempts === 1) throw new Error('SSM unavailable');
+            return fixtures.createDatabase();
+          },
+        },
+        services: [fixtures.widgets],
+      });
+      const handler = lambda.sqs(async ({body}) => {
+        await chassis.Services.get('widgets').create(body);
+      });
+      const event = sqsEvent([{id: '1', body: {name: 'queued'}}]);
+      await expect(handler(event)).rejects.toThrow('SSM unavailable');
+      expect(failures(await handler(event))).toEqual([]);
+      const rows = await chassis.Services.get('widgets')._find({
+        name: 'queued',
+      });
+      expect(rows).toHaveLength(1);
+    });
+  });
+
+  describe('schedule', () => {
+    const quiet = {logger: {requests: false}};
+
+    it('unwraps scheduled events and passes configured input through', async () => {
+      const inputs: unknown[] = [];
+      const handler = chassis.createLambdaChassis(quiet).schedule(input => {
+        inputs.push(input);
+        return 'done';
+      });
+      expect(
+        await handler({
+          source: 'aws.events',
+          'detail-type': 'Scheduled Event',
+          detail: {},
+        })
+      ).toBe('done');
+      await handler({token_name: 'access_token'});
+      expect(inputs).toEqual([{}, {token_name: 'access_token'}]);
+    });
+
+    it('validates the input', async () => {
+      const handler = chassis
+        .createLambdaChassis(quiet)
+        .schedule((input: any) => input, {
+          validate: {
+            async validateAsync(input: any) {
+              if (!input.token_name)
+                throw new Error('"token_name" is required');
+              return {...input, checked: true};
+            },
+          },
+        });
+      expect(await handler({token_name: 'a'})).toEqual({
+        token_name: 'a',
+        checked: true,
+      });
+      await expect(handler({})).rejects.toThrow(/token_name/);
+    });
+
+    it('reports failures and rethrows them', async () => {
+      const formats = await fixture('formats.mjs');
+      formats.reported.length = 0;
+      const handler = chassis
+        .createLambdaChassis({...formats.default, ...quiet})
+        .schedule(() => {
+          throw new formats.AppError('refresh failed', {statusCode: 502});
+        });
+      await expect(handler({}, {functionName: 'refresh'})).rejects.toThrow(
+        'refresh failed'
+      );
+      expect(formats.reported).toEqual([502]);
     });
   });
 

@@ -1,4 +1,5 @@
 import type {RedisOptions} from 'ioredis';
+import type {ReportContext} from './libs/sentry';
 import type {DrizzleDatabase} from './services/databases';
 
 /** Anything with a Joi-style `validateAsync`, e.g. a Joi object schema. */
@@ -72,6 +73,11 @@ export interface ErrorInfo extends ErrorClassification {
   /** What was thrown. */
   error: unknown;
   req?: any;
+  /**
+   * Where it happened (trigger, method and path, queue and message id,
+   * function name), as attached to the Sentry event.
+   */
+  context?: ReportContext;
 }
 
 /**

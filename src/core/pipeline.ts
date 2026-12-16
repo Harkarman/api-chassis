@@ -1,4 +1,3 @@
-import * as Sentry from '@sentry/node';
 import type {
   ErrorClassification,
   ErrorInfo,
@@ -9,6 +8,7 @@ import type {
 } from '../config';
 import {BadRequest, HttpError, isHttpError, Unauthorized} from '../errors';
 import {isInternalRequest} from '../libs/internal-token';
+import {captureError, type ReportContext} from '../libs/sentry';
 import {Logger} from '../logger';
 import {AuthService} from '../services/auth';
 
@@ -97,7 +97,7 @@ const VALIDATED_PARAMETER: Record<ServiceMethod, number> = {
   remove: 1,
 };
 
-async function validateValue(schema: Schema | undefined, value: any) {
+export async function validateValue(schema: Schema | undefined, value: any) {
   if (!schema) {
     return value;
   }
@@ -288,6 +288,58 @@ export interface ErrorLog extends ErrorContext {
   ignoreErrorBodyKeys?: string[];
 }
 
+/** Classifies an error through `errors.classify`, without reporting it. */
+export async function classifyError(
+  error: any,
+  options: PipelineOptions,
+  req?: PipelineRequest
+): Promise<ErrorInfo> {
+  const hooks = options.errors;
+  const defaults = defaultClassification(error);
+  const custom = (
+    await projectHook(
+      'errors.classify',
+      hooks?.classify && (() => hooks.classify!(error, defaults))
+    )
+  )?.value;
+  return {
+    status: isStatus(custom?.status) ? custom.status : defaults.status,
+    message: custom?.message ?? defaults.message,
+    report: custom?.report ?? defaults.report,
+    error,
+    req,
+  };
+}
+
+/** Reports a classified error, through `errors.report` or to Sentry. */
+export async function reportError(info: ErrorInfo, options: PipelineOptions) {
+  if (!info.report) {
+    return;
+  }
+  const hooks = options.errors;
+  const reported = await projectHook(
+    'errors.report',
+    hooks?.report && (() => hooks.report!(info))
+  );
+  // Missing, or it threw: fall back to Sentry.
+  if (!reported) {
+    captureError(info.error, info.context);
+  }
+}
+
+/** Where an HTTP request's error happened, for Sentry. */
+function httpContext(req?: PipelineRequest): ReportContext {
+  const lambda = req?.context as any;
+  return {
+    trigger: 'http',
+    method: req?.method,
+    path: (req?.originalUrl ?? req?.path)?.split('?')[0],
+    requestId: req?.requestContext?.requestId ?? req?.headers?.['x-request-id'],
+    awsRequestId: lambda?.awsRequestId,
+    functionName: lambda?.functionName,
+  };
+}
+
 /**
  * Answers an error: classifies it, reports it if needed and builds the
  * body, through the project's `errors` hooks when it has them. Logs it when
@@ -300,21 +352,8 @@ export async function handleError(
   req?: PipelineRequest,
   log?: ErrorLog
 ): Promise<PipelineResult> {
-  const hooks = options.errors;
-  const defaults = defaultClassification(error);
-  const custom = (
-    await projectHook(
-      'errors.classify',
-      hooks?.classify && (() => hooks.classify!(error, defaults))
-    )
-  )?.value;
-  const info: ErrorInfo = {
-    status: isStatus(custom?.status) ? custom.status : defaults.status,
-    message: custom?.message ?? defaults.message,
-    report: custom?.report ?? defaults.report,
-    error,
-    req,
-  };
+  const info = await classifyError(error, options, req);
+  info.context = httpContext(req);
 
   if (log) {
     const {ignoreErrorBodyKeys, body, ...context} = log;
@@ -330,17 +369,9 @@ export async function handleError(
     });
   }
 
-  if (info.report) {
-    const reported = await projectHook(
-      'errors.report',
-      hooks?.report && (() => hooks.report!(info))
-    );
-    // Missing, or it threw: fall back to Sentry.
-    if (!reported) {
-      Sentry.captureException(error);
-    }
-  }
+  await reportError(info, options);
 
+  const hooks = options.errors;
   const formatted = await projectHook(
     'errors.format',
     hooks?.format && (() => hooks.format!(info))

@@ -14,7 +14,13 @@ export {
 } from './core/pipeline';
 export {defineService, type ServiceBundle} from './core/service-entry';
 export * from './lambda';
-export {initSentry, flushSentry, type ISentry} from './libs/sentry';
+export {
+  captureError,
+  flushSentry,
+  initSentry,
+  type ISentry,
+  type ReportContext,
+} from './libs/sentry';
 
 export interface ServiceTypes {
   [service: string]: any;

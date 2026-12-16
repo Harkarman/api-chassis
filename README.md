@@ -16,7 +16,7 @@ On Express the chassis finds these folders on disk and mounts each one at `/<fol
 
 ## Features
 
-- **Two runtimes, one service layer.** The same auth, hooks, validation, error mapping and response shape on Express and on Lambda (REST API and HTTP API events).
+- **Two runtimes, one service layer.** The same auth, hooks, validation, error mapping and response shape on Express and on Lambda (REST API and HTTP API events). On Lambda, SQS workers and scheduled functions get the same start-up, validation and error reporting.
 - **PostgreSQL through [Drizzle](https://orm.drizzle.team).** Generic CRUD with query-string filters out of the box. Override any method to use Drizzle's query builder or raw SQL.
 - **Validation.** Plug in Joi (or any schema with `validateAsync`) per method. Invalid requests are rejected with `400`.
 - **Hooks.** `before` and `after` hooks per method or for `all` methods, with ready-made `disallow`, `externalDisallow` and `loggedIn` hooks.
@@ -33,6 +33,7 @@ On Express the chassis finds these folders on disk and mounts each one at `/<fol
 - Express **5**, for the Express runtime only
 - `drizzle-orm` (0.45+ or 1.x) and a Postgres driver such as `pg`, for services backed by a table. They're optional peer dependencies: services that don't use a database don't need them.
 - Redis, if you use caching, queues or the Socket.IO Redis adapter
+- `@sentry/node` 8 to 11, a peer dependency that npm and pnpm install for you. If your project sets Sentry up itself (for example with `@sentry/aws-serverless`), add `@sentry/node` at the same version as a direct dependency. See [Sentry](#sentry).
 
 ## Getting started
 
@@ -380,7 +381,26 @@ await Cache.delete('key');
 
 `Logger.info/warn/error/debug` write structured JSON through winston. Set `NODE_ENV=local` or call `Logger.enableLogger()` to print to the console instead. Each runtime also logs one line per request (see its guide).
 
-Pass `sentry: {dsn, options?}` to initialise Sentry. Unexpected errors are sent to it. On Lambda, queued events are flushed before the handler returns.
+### Sentry
+
+Errors with `report: true` (see [Response and error formats](#response-and-error-formats)) are sent to Sentry, unless the project's `errors.report` handles them instead. Each event carries an `api-chassis` context and a `chassis.trigger` tag saying where it happened:
+
+| Trigger    | Context                                                                                                           |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `http`     | `method`, `path`, `requestId` (API Gateway's, or `x-request-id`), `awsRequestId`, `functionName`                  |
+| `sqs`      | `queue`, `messageId`, `groupId`, `receiveCount`, `outcome` (`retry` or `dropped`), `awsRequestId`, `functionName` |
+| `schedule` | `functionName`, `awsRequestId`                                                                                    |
+
+Request bodies, query strings and headers aren't sent. `captureError(error, context?)` reports an error the same way from your own code.
+
+There are two ways to set Sentry up:
+
+- **Let api-chassis do it:** pass `sentry: {dsn, options?}`.
+- **Set it up yourself,** before api-chassis loads, for example in an `instrument.js` loaded with `node --import`. Do this to get Sentry's tracing of HTTP, Postgres and AWS SDK calls, which only works when Sentry starts first, or to use `@sentry/aws-serverless` on Lambda. api-chassis then reports through your client, and ignores its own `sentry` option.
+
+Sentry keeps each SDK version separate, so api-chassis must load the same `@sentry/node` as your setup. Add `@sentry/node` to your dependencies at the same version as the Sentry package you initialise (`@sentry/aws-serverless` 10.61 uses `@sentry/node` 10.61). With npm this is required: without it, npm installs a second copy for api-chassis. If the versions differ, api-chassis logs `Sentry was initialised with @sentry/node <version>, but api-chassis loaded <version>` with the fix, because its reports would otherwise go nowhere.
+
+On Lambda, queued events are flushed before each handler returns, so they aren't lost when the container freezes.
 
 ## Security notes
 

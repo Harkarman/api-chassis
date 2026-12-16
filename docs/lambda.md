@@ -1,6 +1,6 @@
 # AWS Lambda
 
-This guide covers running api-chassis on AWS Lambda behind API Gateway, with one function per route or per resource, as the Serverless Framework sets them up. Services, validation, hooks, errors, routes and auth payloads work the same on both runtimes and are described in the [README](../README.md).
+This guide covers running api-chassis on AWS Lambda: HTTP functions behind API Gateway, with one function per route or per resource as the Serverless Framework sets them up, plus [SQS workers](#sqs-queues) and [scheduled functions](#scheduled-functions). Services, validation, hooks, errors, routes and auth payloads work the same on both runtimes and are described in the [README](../README.md).
 
 Handlers accept API Gateway proxy events from REST APIs (`http` events in `serverless.yml`, payload format 1.0) and HTTP APIs (`httpApi` events, payload format 2.0).
 
@@ -199,18 +199,102 @@ export const chassis = createLambdaChassis({microServices: [Billing]});
 const invoices = MicroServices.get('billing', 'invoices');
 ```
 
+## SQS queues
+
+`chassis.sqs(processor, options?)` returns a handler for an SQS event source. The processor runs once per message. When it throws, that message is retried and the rest of the batch isn't affected.
+
+```ts
+import Joi from 'joi';
+import {chassis} from '../chassis';
+
+declare class RetryableError extends Error {}
+declare function processTask(task: {taskId: string}): Promise<void>;
+
+export const handler = chassis.sqs<{taskId: string}>(
+  ({body}) => processTask(body),
+  {
+    validate: Joi.object({taskId: Joi.string().required()}),
+    concurrency: 5,
+    // Retry only these; log, report and drop anything else.
+    shouldRetry: error => error instanceof RetryableError,
+  }
+);
+```
+
+```yaml
+functions:
+  tasksWorker:
+    handler: workers/tasks.handler
+    events:
+      - sqs:
+          arn: ${self:custom.tasksQueueArn}
+          batchSize: 10
+          functionResponseType: ReportBatchItemFailures
+```
+
+**Set `functionResponseType: ReportBatchItemFailures` on the event source.** The handler reports the messages to retry as `batchItemFailures`. Without that setting, Lambda ignores the list and deletes the whole batch, failed messages included. If you can't set it, pass `partialFailures: false`: the handler then throws when any message should be retried, and Lambda retries the whole batch.
+
+The processor receives a message with:
+
+- `body`: parsed as JSON and validated by `validate`. Pass `body: 'text'` to receive the raw text instead.
+- `rawBody`, `messageId`, `groupId` (FIFO queues), `receiveCount`, `queue` (the queue's name), `attributes` and `messageAttributes`.
+- `record` and `context`: the raw SQS record and the Lambda context.
+
+A body that isn't valid JSON, or fails `validate`, counts as a failed message like any other.
+
+Options:
+
+- **`concurrency`** (default `1`) processes that many messages at once.
+- **FIFO queues keep their order.** Messages with the same `MessageGroupId` always run one after another. When one fails and is going to be retried, the rest of its group in the batch is marked failed without running, so the group resumes in order on the retry. Other groups carry on, up to `concurrency` at a time.
+- **`shouldRetry(error, message)`** decides whether a failed message is retried. Return `false` to log, report and drop it instead (it's then deleted from the queue). By default every failure is retried, until the queue's redrive policy sends it to the DLQ. If `shouldRetry` throws, the message is retried.
+
+Each failure is logged with its queue, message id, group and receive count, but not its body. Failures are reported through the project's [`errors.classify` and `errors.report`](../README.md#response-and-error-formats), as HTTP errors are, so `report: false` keeps expected failures quiet. If start-up fails (for example, the database factory throws), the handler throws and Lambda retries the whole batch.
+
+## Scheduled functions
+
+`chassis.schedule(handler, options?)` returns a handler for `schedule` events (EventBridge rules or EventBridge Scheduler).
+
+```ts
+import Joi from 'joi';
+import {chassis} from '../chassis';
+
+declare function refreshToken(name: string): Promise<void>;
+
+export const handler = chassis.schedule<{token_name: string}>(
+  input => refreshToken(input.token_name),
+  {validate: Joi.object({token_name: Joi.string().required()})}
+);
+```
+
+```yaml
+functions:
+  refreshToken:
+    handler: workers/refreshToken.handler
+    events:
+      - schedule:
+          rate: rate(45 minutes)
+          input:
+            token_name: access_token
+```
+
+The handler receives the schedule's `input` when it has one. Without one, EventBridge sends a "Scheduled Event", and the handler receives its `detail` (an empty object). The raw event and context are in the second argument. Errors are logged, reported through the project's error hooks and rethrown, so the invocation counts as failed in Lambda's metrics and EventBridge's retries apply.
+
+Both handlers wait for the same once-per-container start-up as HTTP handlers, so `database`, `Services.get()`, `MicroServices` and `Cache` work inside them.
+
 ## What's not available on Lambda
 
 - **Socket.IO.** Use API Gateway WebSocket APIs.
-- **`Queue` workers.** Use SQS with a separate function.
+- **`Queue` (BullMQ).** Use SQS with [`chassis.sqs`](#sqs-queues).
 - **`ChassisEvents`, `listen`, `/healthz`.** There's no server.
 - **Finding services on disk.** Bundlers can't follow files found at runtime, so handlers import bundles.
 
 ## Logging and Sentry
 
-Each request is logged as one line, `HTTP GET /widgets?price%5B%24gt%5D=5 200 12ms`, without headers. Turn it off with `logger: {requests: false}`.
+Each request is logged as one line, `HTTP GET /widgets?price%5B%24gt%5D=5 200 12ms`, without headers. SQS batches log `SQS dev-jobs.fifo 10 messages, 1 to retry, 0 dropped 340ms`, and scheduled runs `SCHEDULE <function name> ok 120ms`. Turn these off with `logger: {requests: false}`.
 
-With `sentry` set, or Sentry initialised by your own `--import ./instrument.js`, unexpected errors are reported and the queue is flushed before the handler returns, so events aren't lost when Lambda freezes the container.
+For Sentry, the recommended Lambda setup is `@sentry/aws-serverless` initialised in an `instrument.js` loaded through `NODE_OPTIONS: --import ./instrument.js`, with `@sentry/node` at the same version in your dependencies. That gives you tracing and Lambda context on every event. Don't pass `sentry` to `createLambdaChassis`: api-chassis finds your client and reports through it, adding where each error happened (the request, the SQS message or the scheduled function). See [Sentry](../README.md#sentry) for the details.
+
+Unexpected errors from HTTP, SQS and scheduled handlers are reported, and the queue is flushed before the handler returns, so events aren't lost when Lambda freezes the container.
 
 ## Configuration reference
 
@@ -225,7 +309,7 @@ With `sentry` set, or Sentry initialised by your own `--import ./instrument.js`,
 | `microServices`   | Micro-service definition classes.                                                                             |
 | `caching`         | `{ redisUrl, keyPrefix, redisOptions? }` enables `Cache`.                                                     |
 | `sentry`          | `{ dsn, options? }` initialises Sentry.                                                                       |
-| `logger.requests` | `false` turns off the per-request log line.                                                                   |
+| `logger.requests` | `false` turns off the per-request, per-batch and per-run log lines.                                           |
 
 | Environment variable | Used for                                                       |
 | -------------------- | -------------------------------------------------------------- |

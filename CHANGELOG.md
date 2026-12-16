@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Routes for endpoints that aren't CRUD on a table: `chassis.route(method, path, route)` on Express and `chassis.route(route)` on Lambda, with `validate`, `before`/`after` hooks and `auth: false`.
 - `database.instance` can be an async function returning the Drizzle database, for connection details fetched at start-up.
 - `listen: false` registers services without starting the Express server.
+- SQS and scheduled Lambda handlers: `chassis.sqs(processor, options?)` processes each message with JSON parsing, validation, `concurrency`, FIFO ordering per message group and partial batch failures (`batchItemFailures`), with `shouldRetry` to drop errors that aren't worth retrying. `chassis.schedule(handler, options?)` unwraps EventBridge scheduled events, validates the input and reports and rethrows failures. Both report through the project's error hooks.
+- Sentry events from api-chassis carry an `api-chassis` context and a `chassis.trigger` tag: the method, path and request ids for HTTP, the queue, message id, group, receive count and outcome for SQS, and the function for scheduled runs. Bodies, query strings and headers aren't sent. `captureError(error, context?)` is exported.
 - Configurable response and error formats, set in the project's config on both runtimes: `response.format` builds successful bodies, and `errors.classify`, `errors.format` and `errors.report` decide an error's status, client message, body and reporting. Errors the chassis raises itself go through them too. Without them, responses are unchanged.
 - `Cache.connect(options)`, `initSentry` and `flushSentry`.
 
@@ -21,6 +23,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Importing api-chassis no longer loads Express, express-winston, Socket.IO, BullMQ or ioredis. They're loaded on first use, which also means Express no longer has to be installed for Lambda-only projects. `express` is now an optional peer dependency.
 - The Express chassis no longer tries to respond when a service has already sent its own response with `res`.
 - `response.flat` is optional in the types.
+- **`@sentry/node` is now a peer dependency** (8 to 11) instead of a dependency, so api-chassis reports through the project's own Sentry SDK. Projects that initialise Sentry themselves should depend on `@sentry/node` at the same version; api-chassis warns when it loaded a different version from the one that was initialised.
+- api-chassis no longer initialises Sentry when the project already has, and ignores its `sentry` option then.
 - `qs` is a dependency, for parsing query strings on Lambda.
 - The README covers both runtimes. Runtime-specific setup moved to [docs/express.md](docs/express.md) and [docs/lambda.md](docs/lambda.md).
 

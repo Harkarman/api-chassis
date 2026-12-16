@@ -8,14 +8,18 @@ import {
   type IResponse,
 } from '../config';
 import {
+  classifyError,
   handleError,
+  reportError,
   runRoute,
   runService,
   type PipelineOptions,
   type PipelineResult,
   type RouteDefinition,
+  type Schema,
   type ServiceEntry,
   type ServiceMethod,
+  validateValue,
 } from '../core/pipeline';
 import {
   createServiceEntry,
@@ -34,6 +38,18 @@ import {
   type ApiGatewayResult,
   type LambdaRequest,
 } from './event';
+import {
+  eachWithConcurrency,
+  orderedGroups,
+  parseJsonBody,
+  queueName,
+  scheduleInput,
+  toSqsMessage,
+  type SqsBatchResponse,
+  type SqsEvent,
+  type SqsMessage,
+  type SqsRecord,
+} from './events';
 import {
   corsHeaders,
   isPreflight,
@@ -64,7 +80,7 @@ export interface LambdaConfig {
   /** Micro-service definitions: what `micro-services/` files default-export. */
   microServices?: Class[];
   logger?: {
-    /** Log one line per request. Defaults to true. */
+    /** Log one line per request, SQS batch or scheduled run. Defaults to true. */
     requests?: boolean;
   };
 }
@@ -77,6 +93,35 @@ export interface HttpOptions {
   method?: ServiceMethod;
   /** The path parameter holding the id, e.g. `{id}`. Defaults to `id`. */
   idParam?: string;
+}
+
+export interface SqsOptions<T = any> {
+  /** Parse the body as JSON (the default) or pass the text on as is. */
+  body?: 'json' | 'text';
+  /** Validates the parsed body; the processor receives the validated value. */
+  validate?: Schema;
+  /**
+   * How many messages (or FIFO message groups) to process at once. Messages
+   * in the same FIFO group always run one after another. Defaults to 1.
+   */
+  concurrency?: number;
+  /**
+   * Whether a failed message should be retried. Return false to log, report
+   * and drop it instead. Defaults to retrying every failure.
+   */
+  shouldRetry?(error: unknown, message: SqsMessage<T>): boolean;
+  /**
+   * Report failures to retry as `batchItemFailures` (the default), which
+   * needs `functionResponseType: ReportBatchItemFailures` on the event
+   * source. Set to false to throw instead, so Lambda retries the whole
+   * batch.
+   */
+  partialFailures?: boolean;
+}
+
+export interface ScheduleOptions {
+  /** Validates the input; the handler receives the validated value. */
+  validate?: Schema;
 }
 
 export type LambdaHandler = (
@@ -184,6 +229,173 @@ export class LambdaChassis {
         {url: req.path}
       )
     );
+  }
+
+  /**
+   * A handler for an SQS event source. `processor` runs once per message;
+   * a message whose processor throws is retried (or dropped, see
+   * `shouldRetry`) without affecting the rest of the batch.
+   */
+  sqs<T = any>(
+    processor: (message: SqsMessage<T>) => unknown,
+    options: SqsOptions<T> = {}
+  ): (event: SqsEvent, context?: unknown) => Promise<SqsBatchResponse> {
+    const {
+      body = 'json',
+      validate,
+      concurrency = 1,
+      shouldRetry,
+      partialFailures = true,
+    } = options;
+
+    return async (event, context) => {
+      const started = Date.now();
+      const records = event?.Records ?? [];
+      // Throws on start-up failure, so Lambda retries the whole batch.
+      await this.ready();
+
+      const failed = new Set<string>();
+      let dropped = 0;
+      let reported = false;
+
+      const processOne = async (record: SqsRecord) => {
+        const message = toSqsMessage(record, context) as SqsMessage<T>;
+        try {
+          if (body === 'json') {
+            message.body = parseJsonBody(message.rawBody);
+          }
+          message.body = await validateValue(validate, message.body);
+          await processor(message);
+          return true;
+        } catch (error) {
+          const info = await classifyError(error, this.options);
+          const lambda = context as any;
+          const retry =
+            !shouldRetry || this.retryDecision(shouldRetry, error, message);
+          Logger.error('SQS message failed', {
+            queue: queueName(record),
+            messageId: record.messageId,
+            groupId: record.attributes?.MessageGroupId,
+            receiveCount: record.attributes?.ApproximateReceiveCount,
+            outcome: retry ? 'retry' : 'dropped',
+            message: (error as any)?.message,
+            error,
+          });
+          info.context = {
+            trigger: 'sqs',
+            queue: queueName(record),
+            messageId: record.messageId,
+            groupId: record.attributes?.MessageGroupId,
+            receiveCount: message.receiveCount,
+            outcome: retry ? 'retry' : 'dropped',
+            awsRequestId: lambda?.awsRequestId,
+            functionName: lambda?.functionName,
+          };
+          await reportError(info, this.options);
+          reported ||= info.report;
+          if (retry) {
+            failed.add(record.messageId);
+            return false;
+          }
+          dropped++;
+          return true;
+        }
+      };
+
+      await eachWithConcurrency(
+        orderedGroups(records),
+        concurrency,
+        async group => {
+          for (const [index, record] of group.entries()) {
+            if (!(await processOne(record))) {
+              // Keep FIFO order: the rest of this group waits for the retry.
+              group
+                .slice(index + 1)
+                .forEach(rest => failed.add(rest.messageId));
+              return;
+            }
+          }
+        }
+      );
+
+      if (reported) {
+        await flushSentry();
+      }
+      if (this.config.logger?.requests !== false) {
+        Logger.info(
+          `SQS ${queueName(records[0] ?? ({} as SqsRecord)) ?? ''} ${records.length} messages, ${failed.size} to retry, ${dropped} dropped ${Date.now() - started}ms`
+        );
+      }
+      if (failed.size && !partialFailures) {
+        throw new Error(
+          `${failed.size} of ${records.length} SQS messages failed; retrying the batch`
+        );
+      }
+      // Keep the batch's order, as Lambda expects for FIFO queues.
+      return {
+        batchItemFailures: records
+          .filter(record => failed.has(record.messageId))
+          .map(record => ({itemIdentifier: record.messageId})),
+      };
+    };
+  }
+
+  /**
+   * A handler for a scheduled (EventBridge or EventBridge Scheduler)
+   * invocation. Errors are logged and reported, then rethrown so the
+   * invocation counts as failed.
+   */
+  schedule<T = any, R = unknown>(
+    handler: (input: T, invocation: {event: any; context?: unknown}) => R,
+    options: ScheduleOptions = {}
+  ): (event: any, context?: unknown) => Promise<Awaited<R>> {
+    return async (event, context): Promise<Awaited<R>> => {
+      const started = Date.now();
+      const name = (context as any)?.functionName ?? 'schedule';
+      try {
+        await this.ready();
+        const input = await validateValue(
+          options.validate,
+          scheduleInput(event)
+        );
+        const result = await handler(input, {event, context});
+        if (this.config.logger?.requests !== false) {
+          Logger.info(`SCHEDULE ${name} ok ${Date.now() - started}ms`);
+        }
+        return result;
+      } catch (error) {
+        const info = await classifyError(error, this.options);
+        info.context = {
+          trigger: 'schedule',
+          functionName: (context as any)?.functionName,
+          awsRequestId: (context as any)?.awsRequestId,
+        };
+        Logger.error(`SCHEDULE ${name} failed`, {
+          message: (error as any)?.message,
+          error,
+        });
+        await reportError(info, this.options);
+        if (info.report) {
+          await flushSentry();
+        }
+        throw error;
+      }
+    };
+  }
+
+  private retryDecision<T>(
+    shouldRetry: NonNullable<SqsOptions<T>['shouldRetry']>,
+    error: unknown,
+    message: SqsMessage<T>
+  ) {
+    try {
+      return shouldRetry(error, message);
+    } catch (hookError) {
+      Logger.error('shouldRetry threw; retrying the message', {
+        error: hookError,
+      });
+      return true;
+    }
   }
 
   private async init() {
