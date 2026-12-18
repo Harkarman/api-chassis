@@ -95,9 +95,12 @@ describe.each<Format>(['cjs', 'esm'])('sentry (%s build)', format => {
   });
 
   it('reports SQS failures with the message', async () => {
-    const handler = lambda.sqs(() => {
-      throw new Error('crm down');
-    });
+    const handler = lambda.sqs(
+      () => {
+        throw new Error('crm down');
+      },
+      {onFailure: 'return'}
+    );
     await handler(
       {
         Records: [

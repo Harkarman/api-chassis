@@ -33,6 +33,7 @@ On Express the chassis finds these folders on disk and mounts each one at `/<fol
 - Express **5**, for the Express runtime only
 - `drizzle-orm` (0.45+ or 1.x) and a Postgres driver such as `pg`, for services backed by a table. They're optional peer dependencies: services that don't use a database don't need them.
 - Redis, if you use caching, queues or the Socket.IO Redis adapter
+- Optional packages for the features you use, not installed for you: `ioredis` (`Cache`, `Queue`), `bullmq` (`Queue`), `socket.io` and `@socket.io/redis-adapter` (sockets)
 - A Sentry SDK, version 8 to 11, if you use Sentry: `@sentry/node` or a package built on it, such as `@sentry/aws-serverless`. It's optional and isn't installed for you. See [Sentry](#sentry).
 
 ## Getting started
@@ -369,7 +370,7 @@ Services with `auth = false` and routes with `auth: false` skip the check, and s
 
 ### Cache and logging
 
-Pass `caching: {redisUrl, keyPrefix}` to either runtime to enable `Cache`:
+Install `ioredis` and pass `caching: {redisUrl, keyPrefix}` to either runtime to enable `Cache`:
 
 ```ts
 import {Cache} from 'api-chassis';
@@ -379,7 +380,7 @@ await Cache.get('key');
 await Cache.delete('key');
 ```
 
-`Logger.info/warn/error/debug` write structured JSON through winston. Set `NODE_ENV=local` or call `Logger.enableLogger()` to print to the console instead. Each runtime also logs one line per request (see its guide).
+`Logger.info/warn/error/debug` write structured JSON through winston, with a timestamp. Errors, wherever they are in what you log, are written with their stack, causes and simple properties such as `code`. Objects attached to an error, such as an axios error's request config, are left out because they can hold credentials. Set `NODE_ENV=local` or call `Logger.enableLogger()` to print to the console instead. Each runtime also logs one line per request (see its guide).
 
 ### Sentry
 

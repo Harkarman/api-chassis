@@ -11,8 +11,8 @@ import type {Redis} from 'ioredis';
 import {Logger} from '../logger';
 import {lazy} from './dependency';
 
-const bullmq = lazy<typeof import('bullmq')>('bullmq');
-const ioredis = lazy<typeof import('ioredis')>('ioredis');
+const bullmq = lazy<typeof import('bullmq')>('bullmq', 'Queue');
+const ioredis = lazy<typeof import('ioredis')>('ioredis', 'Queue');
 
 export interface QueueOptions extends Omit<BullQueueOptions, 'connection'> {
   /** Default rate limit for workers started with `consume`. */

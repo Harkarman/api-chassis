@@ -8,10 +8,31 @@ const requireDependency = createRequire(import.meta.url);
  * Loads a dependency on first use instead of at import time, so importing
  * api-chassis doesn't load Express, socket.io or BullMQ where they aren't
  * used (e.g. on Lambda, where Express may not even be installed).
+ *
+ * `feature` is for optional peer dependencies: what needs it, for the error
+ * when it isn't installed.
  */
-export function lazy<T>(name: string): () => T {
+export function lazy<T>(name: string, feature?: string): () => T {
   let mod: T | undefined;
-  return () => (mod ??= requireDependency(name));
+  return () => (mod ??= load<T>(name, feature));
+}
+
+function load<T>(name: string, feature?: string): T {
+  try {
+    return requireDependency(name);
+  } catch (error: any) {
+    if (
+      feature &&
+      error?.code === 'MODULE_NOT_FOUND' &&
+      error.message?.includes(`'${name}'`)
+    ) {
+      throw new Error(
+        `${feature} needs ${name}, which isn't installed. Run: npm install ${name}`,
+        {cause: error}
+      );
+    }
+    throw error;
+  }
 }
 
 /**

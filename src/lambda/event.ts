@@ -1,6 +1,7 @@
 import qs from 'qs';
 import {HttpError} from '../errors';
 import type {PipelineRequest} from '../core/pipeline';
+import {Logger} from '../logger';
 
 /**
  * The parts of an API Gateway proxy event the chassis reads: REST API
@@ -45,7 +46,10 @@ export interface LambdaRequest extends PipelineRequest {
   headers: Record<string, string>;
   params: Record<string, string>;
   query: any;
-  /** Parsed JSON body; undefined for other content types (see `rawBody`). */
+  /**
+   * Parsed JSON body, also when there's no Content-Type; undefined for other
+   * content types (see `rawBody`).
+   */
   body: any;
   /** The body as received, base64-decoded. */
   rawBody?: string;
@@ -110,6 +114,32 @@ function isJson(contentType: string | undefined) {
   return type === 'application/json' || !!type?.endsWith('+json');
 }
 
+const unparsedTypes = new Set<string>();
+
+/** Warns once per content type, as the handler only sees `undefined`. */
+function warnUnparsed(contentType: string | undefined) {
+  const type = contentType ?? 'none';
+  // The header is the client's, so don't remember endless variations.
+  if (unparsedTypes.has(type) || unparsedTypes.size >= 20) {
+    return;
+  }
+  unparsedTypes.add(type);
+  Logger.warn(
+    'Request body was not parsed because it is not JSON, so `body` is undefined; read `req.rawBody` instead',
+    {contentType: type}
+  );
+}
+
+/** For requests without a Content-Type: the body if it's a JSON object. */
+function tryParseObject(rawBody: string): object | undefined {
+  try {
+    const value = JSON.parse(rawBody);
+    return value && typeof value === 'object' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseBody(
   event: ApiGatewayEvent,
   headers: Record<string, string>
@@ -120,8 +150,13 @@ function parseBody(
   const rawBody = event.isBase64Encoded
     ? Buffer.from(event.body, 'base64').toString('utf8')
     : event.body;
-  if (!isJson(headers['content-type'])) {
-    return {rawBody, body: undefined};
+  const contentType = headers['content-type'];
+  if (!isJson(contentType)) {
+    const body = contentType ? undefined : tryParseObject(rawBody);
+    if (body === undefined) {
+      warnUnparsed(contentType);
+    }
+    return {rawBody, body};
   }
   try {
     return {rawBody, body: JSON.parse(rawBody)};

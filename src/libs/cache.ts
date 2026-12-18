@@ -2,7 +2,7 @@ import type {Redis, RedisOptions} from 'ioredis';
 import {Logger} from '../logger';
 import {lazy} from './dependency';
 
-const ioredis = lazy<typeof import('ioredis')>('ioredis');
+const ioredis = lazy<typeof import('ioredis')>('ioredis', 'Cache');
 
 export interface CacheOptions {
   redisUrl: string;
